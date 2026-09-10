@@ -1,0 +1,26 @@
+# Optional settings. Missing values use the same defaults as this example.
+theme = "dark" # dark or light
+ascii = false
+suggestions = true
+highlighting = true
+completions = true
+
+[abbreviations.gs]
+expansion = "git status"
+
+[abbreviations.gc]
+expansion = "git commit -m '{{cursor}}'"
+
+[abbreviations.ll]
+expansion = "ls -lah"
+
+# Example of an abbreviation that also expands in argument positions:
+# [abbreviations.C]
+# expansion = "--color=always"
+# position = "anywhere"
+
+[keybindings]
+# Supported keys: ctrl-r, ctrl-f, ctrl-e, alt-f, alt-e, tab.
+# Actions: history-search, accept-suggestion, accept-word, external-editor,
+# complete, end-of-line. Omitted keys retain their built-in behavior.
+# ctrl-e = "end-of-line"

@@ -1,0 +1,24 @@
+--- a/Src/Zle/zle_main.c
++++ b/Src/Zle/zle_main.c
+@@ -2217,6 +2217,10 @@
+ {
+     char **bpaste;
+ 
++    /* rzsh selects exactly one editor for the lifetime of the shell. */
++    if (zle_load_state == 1 && zle_entry_ptr)
++        return 1;
++
+     /* Set up editor entry points */
+     zle_entry_ptr = zle_main_entry;
+     zle_load_state = 1;
+@@ -2296,6 +2300,10 @@
+ finish_(UNUSED(Module m))
+ {
+     int i;
++
++    /* Module loading also calls finish after setup refuses another editor. */
++    if (zle_entry_ptr != zle_main_entry)
++        return 0;
+ 
+     unrefthingy(lbindk);
+ 

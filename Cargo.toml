@@ -1,0 +1,21 @@
+[package]
+name = "zsh-rust-module"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["crates/rzsh-core"]
+resolver = "3"
+
+[dependencies]
+rzsh-core = { path = "crates/rzsh-core" }
+libc = "0.2"
+
+[[bin]]
+name = "rzsh-worker"
+path = "src/bin/worker.rs"
+
+[lib]
+name = "zsh_rust_module"
+crate-type = ["staticlib", "rlib"]

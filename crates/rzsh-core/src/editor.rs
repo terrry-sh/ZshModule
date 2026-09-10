@@ -1,0 +1,664 @@
+use crate::{
+    buffer::Buffer,
+    config,
+    protocol::{Candidate, Request},
+    syntax,
+    terminal::{Frame, Key, Renderer, Terminal, visible},
+    worker::Client,
+};
+use std::{
+    fs,
+    io::Write,
+    os::unix::ffi::OsStrExt,
+    process::Command,
+    time::{Duration, Instant},
+};
+pub trait Host {
+    fn probe(&self, bytes: &[u8]) -> i32;
+    fn line(&self, bytes: &[u8], cursor: usize);
+    fn events(&self) -> i32;
+    fn value(&self, key: i32, index: i32) -> Vec<u8>;
+}
+pub enum ReadResult {
+    Accepted(Vec<u8>),
+    Cancel,
+    Eof,
+}
+fn external(t: &Terminal, b: &mut Buffer) {
+    let path = std::env::temp_dir().join(format!("rzsh-edit-{}", std::process::id()));
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut owned = false;
+    let result = (|| -> std::io::Result<Vec<u8>> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        owned = true;
+        file.write_all(&b.bytes)?;
+        let editor = std::env::var("VISUAL")
+            .or_else(|_| std::env::var("EDITOR"))
+            .unwrap_or_else(|_| "vi".into());
+        let status = t.cooked(|| {
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("{editor} \"$1\""))
+                .arg("rzsh-editor")
+                .arg(&path)
+                .status()
+        })?;
+        if !status.success() {
+            return Err(std::io::Error::other("editor exited unsuccessfully"));
+        }
+        fs::read(&path)
+    })();
+    if let Ok(mut bytes) = result {
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+        }
+        b.set(bytes)
+    }
+    if owned {
+        let _ = fs::remove_file(path);
+    }
+}
+fn names(host: &impl Host, key: i32) -> Vec<Vec<u8>> {
+    let mut out = vec![];
+    for i in 0..4096 {
+        let v = host.value(key, i);
+        if v.is_empty() {
+            break;
+        }
+        out.push(v)
+    }
+    out
+}
+fn suggestion<'a>(b: &Buffer, history: &'a [Vec<u8>]) -> &'a [u8] {
+    if b.cursor != b.bytes.len() || b.bytes.is_empty() {
+        return &[];
+    }
+    history
+        .iter()
+        .find(|h| h.starts_with(&b.bytes) && h.len() > b.bytes.len())
+        .map_or(&[], |h| &h[b.bytes.len()..])
+}
+fn prompt(cwd: &[u8], home: &[u8], git: &str, status: i32, duration: f64) -> String {
+    let path = if !home.is_empty() && (cwd == home || cwd.starts_with(&[home, b"/"].concat())) {
+        format!("~{}", visible(&cwd[home.len()..]))
+    } else {
+        visible(cwd)
+    };
+    let mut out = path;
+    if !git.is_empty() {
+        out.push_str("  ");
+        out.push_str(git)
+    }
+    if unsafe { libc::geteuid() } == 0 {
+        out.push_str("  root")
+    }
+    if std::env::var_os("SSH_CONNECTION").is_some() {
+        out.push_str("  ssh")
+    }
+    if status != 0 {
+        out.push_str(&format!("  exit {status}"))
+    }
+    if duration >= 1.0 {
+        out.push_str(&format!("  {duration:.1}s"))
+    }
+    out
+}
+fn remap(key: Key, c: &config::Config) -> Key {
+    let name = match key {
+        Key::Ctrl(18) => "ctrl-r",
+        Key::Ctrl(6) => "ctrl-f",
+        Key::Ctrl(5) => "ctrl-e",
+        Key::Alt(b'f') => "alt-f",
+        Key::Alt(b'e') => "alt-e",
+        Key::Tab => "tab",
+        _ => return key,
+    };
+    match c.keybindings.get(name).map(String::as_str) {
+        Some("history-search") => Key::Ctrl(18),
+        Some("accept-suggestion") => Key::Right,
+        Some("accept-word") => Key::Alt(b'f'),
+        Some("external-editor") => Key::Alt(b'e'),
+        Some("complete") => Key::Tab,
+        Some("end-of-line") => Key::End,
+        _ => key,
+    }
+}
+fn vertical(b: &mut Buffer, up: bool) -> bool {
+    let start = b.bytes[..b.cursor]
+        .iter()
+        .rposition(|&c| c == b'\n')
+        .map_or(0, |i| i + 1);
+    let offset = b.cursor - start;
+    if up && start > 0 {
+        let previous = b.bytes[..start - 1]
+            .iter()
+            .rposition(|&c| c == b'\n')
+            .map_or(0, |i| i + 1);
+        b.cursor = (previous + offset).min(start - 1);
+    } else if !up {
+        if let Some(end) = b.bytes[b.cursor..].iter().position(|&c| c == b'\n') {
+            let next = b.cursor + end + 1;
+            let stop = b.bytes[next..]
+                .iter()
+                .position(|&c| c == b'\n')
+                .map_or(b.bytes.len(), |i| next + i);
+            b.cursor = (next + offset).min(stop)
+        } else {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    b.cursor = b
+        .boundaries()
+        .into_iter()
+        .rev()
+        .find(|&n| n <= b.cursor)
+        .unwrap_or(0);
+    true
+}
+fn normalize_paste(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &byte)| {
+            if byte == 0 || (byte == b'\n' && i > 0 && bytes[i - 1] == b'\r') {
+                None
+            } else {
+                Some(if byte == b'\r' { b'\n' } else { byte })
+            }
+        })
+        .collect()
+}
+pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) -> ReadResult {
+    let cfg = config::current();
+    let Ok(mut tty) = Terminal::new(fd) else {
+        return ReadResult::Eof;
+    };
+    let cwd = host.value(0, 0);
+    let home = host.value(1, 0);
+    let duration = String::from_utf8_lossy(&host.value(3, 0))
+        .parse::<f64>()
+        .unwrap_or(0.0);
+    let commands = names(host, 5);
+    let variables = names(host, 6);
+    let path = std::env::var_os("PATH").map_or(vec![], |p| p.as_bytes().to_vec());
+    let mut worker = Client::default();
+    let mut id = 1u64;
+    let mut pending: Option<(u64, Vec<u8>, usize, &str)> = None;
+    let request = |id, kind: &str, b: &Buffer| Request {
+        version: 1,
+        id,
+        kind: kind.into(),
+        cwd: cwd.clone(),
+        line: b.bytes.clone(),
+        cursor: b.cursor,
+        commands: commands.clone(),
+        variables: variables.clone(),
+        path: path.clone(),
+        home: home.clone(),
+    };
+    let mut render = Renderer::default();
+    let mut b = Buffer::default();
+    let mut kill = Vec::new();
+    let mut git = String::new();
+    if context == 0 && worker.request(&request(id, "git", &b)).is_ok() {
+        pending = Some((id, vec![], 0, "git"));
+    }
+    let mut history = Vec::new();
+    if flags & 1 != 0 {
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..10001 {
+            let s = host.value(2, i);
+            if !s.is_empty() && seen.insert(s.clone()) {
+                history.push(s)
+            }
+        }
+    }
+    // Affinity and provider suggestions must not reorder or invent Zsh history.
+    let mut suggestion_history = history.clone();
+    crate::history::rank(&mut suggestion_history, &cwd);
+    let mut hist_index = None;
+    let mut scratch = Vec::new();
+    let mut search = false;
+    let mut query = Vec::new();
+    let mut menu: Vec<Candidate> = vec![];
+    let mut filter = String::new();
+    let mut selected = 0;
+    let mut notice = String::new();
+    let mut abbr_blocked = false;
+    let mut dirty = true;
+    let mut dimensions = tty.dimensions();
+    let mut edit_time = Instant::now();
+    let mut auto_requested = vec![];
+    let marker = if context == 0 {
+        if cfg.ascii {
+            "> ".into()
+        } else {
+            "❯ ".into()
+        }
+    } else {
+        visible(&host.value(4, 0))
+    };
+    loop {
+        let events = host.events();
+        if events & 12 != 0 {
+            render.finish(&tty);
+            return ReadResult::Cancel;
+        }
+        if events & 1 != 0 {
+            tty.write(b"\r\n");
+            render.forget();
+            dirty = true
+        }
+        if events & 2 != 0 {
+            dirty = true
+        }
+        if tty.dimensions() != dimensions {
+            dimensions = tty.dimensions();
+            dirty = true
+        }
+        if let Some(response) = worker.poll()
+            && let Some((expected, bytes, cursor, purpose)) = pending.take()
+            && response.id == expected
+        {
+            if purpose == "git" {
+                git = response.text;
+                dirty = true
+            } else if bytes == b.bytes && cursor == b.cursor {
+                if purpose == "complete" {
+                    menu = response.candidates;
+                    filter.clear();
+                    selected = 0;
+                    notice = response.error.unwrap_or_else(|| {
+                        if menu.is_empty() {
+                            "No completions".into()
+                        } else {
+                            String::new()
+                        }
+                    });
+                    dirty = true
+                } else if let Some(candidate) = response.candidates.first() {
+                    let mut full = b.bytes.clone();
+                    full.splice(candidate.start..candidate.end, candidate.insert.clone());
+                    if full.starts_with(&b.bytes) && !suggestion_history.contains(&full) {
+                        suggestion_history.push(full);
+                        dirty = true
+                    }
+                }
+            }
+        }
+        if !worker.busy() && pending.is_some() {
+            pending = None;
+            notice = "Provider unavailable".into();
+            dirty = true;
+        }
+        let ghost = if cfg.suggestions && !search && menu.is_empty() {
+            suggestion(&b, &suggestion_history)
+        } else {
+            &[]
+        };
+        if cfg.suggestions
+            && cfg.completions
+            && ghost.is_empty()
+            && !b.bytes.is_empty()
+            && b.cursor == b.bytes.len()
+            && !worker.busy()
+            && menu.is_empty()
+            && !search
+            && edit_time.elapsed() > Duration::from_millis(150)
+            && auto_requested != b.bytes
+        {
+            auto_requested = b.bytes.clone();
+            id += 1;
+            if worker.request(&request(id, "complete", &b)).is_ok() {
+                pending = Some((id, b.bytes.clone(), b.cursor, "suggest"));
+            }
+        }
+        let choices: Vec<usize> = menu
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                filter.is_empty()
+                    || format!("{} {}", c.label, c.description)
+                        .to_lowercase()
+                        .contains(&filter.to_lowercase())
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if selected >= choices.len() {
+            selected = 0
+        }
+        let mut rows = vec![];
+        if search {
+            rows.push(format!("history: {}", visible(&query)));
+            if hist_index.is_none() && !query.is_empty() {
+                rows.push("No matching history".into());
+            }
+        } else if !menu.is_empty() {
+            rows.push(format!("complete: {}", visible(filter.as_bytes())));
+            for (position, &i) in choices
+                .iter()
+                .enumerate()
+                .skip(selected.saturating_sub(3))
+                .take(6)
+            {
+                let c = &menu[i];
+                rows.push(format!(
+                    "{} {}  {}",
+                    if position == selected { ">" } else { " " },
+                    visible(c.label.as_bytes()),
+                    visible(c.description.as_bytes())
+                ));
+            }
+        } else if worker.busy()
+            && worker.elapsed() > Duration::from_millis(100)
+            && pending.as_ref().is_some_and(|p| p.3 == "complete")
+        {
+            rows.push("Completing…".into());
+            dirty = true
+        } else if !notice.is_empty() {
+            rows.push(notice.clone());
+        }
+        let header = if context == 0 {
+            prompt(&cwd, &home, &git, status, duration)
+        } else {
+            String::new()
+        };
+        if dirty {
+            host.line(&b.bytes, b.cursor);
+            render.draw(
+                &tty,
+                &Frame {
+                    header: &header,
+                    marker: &marker,
+                    bytes: &b.bytes,
+                    cursor: b.cursor,
+                    suggestion: ghost,
+                    menu: &rows,
+                    highlight: cfg.highlighting,
+                    light: cfg.theme == "light",
+                },
+            );
+            dirty = false;
+        }
+        let key = match tty.key() {
+            Ok(Some(k)) => remap(k, &cfg),
+            Ok(None) => continue,
+            Err(_) => return ReadResult::Eof,
+        };
+        dirty = true;
+        notice.clear();
+        if search {
+            match key {
+                Key::Escape | Key::Ctrl(7) => {
+                    search = false;
+                    b.set(scratch.clone());
+                    continue;
+                }
+                Key::Enter => {
+                    search = false;
+                    continue;
+                }
+                Key::Text(text) => query.extend(text),
+                Key::Ctrl(8) => {
+                    query.pop();
+                }
+                Key::Ctrl(18) => {
+                    let from = hist_index.map_or(0, |i: usize| i + 1);
+                    if let Some((i, s)) = history.iter().enumerate().skip(from).find(|(_, s)| {
+                        query.is_empty() || s.windows(query.len()).any(|w| w == query)
+                    }) {
+                        hist_index = Some(i);
+                        b.set(s.clone())
+                    }
+                    continue;
+                }
+                Key::Ctrl(3) => {
+                    render.finish(&tty);
+                    return ReadResult::Cancel;
+                }
+                _ => continue,
+            }
+            if let Some((i, s)) = history
+                .iter()
+                .enumerate()
+                .find(|(_, s)| query.is_empty() || s.windows(query.len()).any(|w| w == query))
+            {
+                hist_index = Some(i);
+                b.set(s.clone())
+            } else {
+                hist_index = None;
+                b.set(scratch.clone());
+            }
+            continue;
+        }
+        if !menu.is_empty() {
+            match key {
+                Key::Escape | Key::Ctrl(7) => {
+                    menu.clear();
+                    continue;
+                }
+                Key::Tab | Key::Down => {
+                    if !choices.is_empty() {
+                        selected = (selected + 1) % choices.len()
+                    }
+                    continue;
+                }
+                Key::BackTab | Key::Up => {
+                    if !choices.is_empty() {
+                        selected = (selected + choices.len() - 1) % choices.len()
+                    }
+                    continue;
+                }
+                Key::Text(text) => {
+                    filter.push_str(&String::from_utf8_lossy(&text));
+                    selected = 0;
+                    continue;
+                }
+                Key::Ctrl(8) => {
+                    filter.pop();
+                    continue;
+                }
+                Key::Enter | Key::Right => {
+                    if let Some(&i) = choices.get(selected) {
+                        let c = &menu[i];
+                        let mut insertion = c.insert.clone();
+                        if c.kind != "directory" && c.kind != "variable" {
+                            insertion.push(b' ');
+                        }
+                        b.replace(c.start..c.end, &insertion);
+                    }
+                    menu.clear();
+                    continue;
+                }
+                _ => {
+                    menu.clear();
+                }
+            }
+        }
+        let old_bytes = b.bytes.clone();
+        match key {
+            Key::Ctrl(3) => {
+                render.finish(&tty);
+                tty.write(b"^C\r\n");
+                return ReadResult::Cancel;
+            }
+            Key::Ctrl(4) if b.bytes.is_empty() => {
+                if flags & 4 == 0 {
+                    render.finish(&tty);
+                    return ReadResult::Eof;
+                }
+            }
+            Key::Enter => {
+                if !abbr_blocked && syntax::expand(&mut b, &cfg) {
+                    continue;
+                }
+                let mut check = b.bytes.clone();
+                check.push(b'\n');
+                if host.probe(&check) == 1 {
+                    b.insert(b"\n")
+                } else {
+                    b.cursor = b.bytes.len();
+                    render.draw(
+                        &tty,
+                        &Frame {
+                            header: &header,
+                            marker: &marker,
+                            bytes: &b.bytes,
+                            cursor: b.cursor,
+                            suggestion: &[],
+                            menu: &[],
+                            highlight: cfg.highlighting,
+                            light: cfg.theme == "light",
+                        },
+                    );
+                    render.finish(&tty);
+                    crate::history::record(&b.bytes, &cwd);
+                    return ReadResult::Accepted(b.bytes);
+                }
+            }
+            Key::Text(text) => {
+                if text == b" " {
+                    let previous = b.bytes.clone();
+                    if abbr_blocked || !syntax::expand(&mut b, &cfg) {
+                        if previous != b.bytes {
+                            b.bytes.insert(b.cursor, b' ');
+                            b.cursor += 1;
+                        } else {
+                            b.insert(&text)
+                        }
+                    }
+                } else {
+                    b.insert(&text)
+                }
+                abbr_blocked = false;
+                hist_index = None
+            }
+            Key::Ctrl(0) => b.insert(b" "),
+            Key::PasteStatus(message) => notice = message.into(),
+            Key::Paste(text) => {
+                abbr_blocked = true;
+                let text = normalize_paste(&text);
+                b.insert(&text);
+                hist_index = None
+            }
+            Key::Left | Key::Ctrl(2) => b.left(),
+            Key::Right | Key::Ctrl(6) => {
+                if !ghost.is_empty() {
+                    b.insert(ghost)
+                } else {
+                    b.right()
+                }
+            }
+            Key::Home | Key::Ctrl(1) => {
+                b.cursor = b.bytes[..b.cursor]
+                    .iter()
+                    .rposition(|&c| c == b'\n')
+                    .map_or(0, |i| i + 1)
+            }
+            Key::Ctrl(5) if !ghost.is_empty() => b.insert(ghost),
+            Key::End | Key::Ctrl(5) => {
+                b.cursor = b.bytes[b.cursor..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .map_or(b.bytes.len(), |i| i + b.cursor)
+            }
+            Key::Ctrl(8) => b.backspace(),
+            Key::Delete | Key::Ctrl(4) => b.delete(),
+            Key::Alt(b'b') => b.word_left(),
+            Key::Alt(b'f') => {
+                if !ghost.is_empty() {
+                    let n = ghost
+                        .iter()
+                        .position(u8::is_ascii_whitespace)
+                        .map_or(ghost.len(), |i| i + 1);
+                    b.insert(&ghost[..n]);
+                } else {
+                    b.word_right()
+                }
+            }
+            Key::Ctrl(23) => {
+                let end = b.cursor;
+                b.word_left();
+                let start = b.cursor;
+                b.cursor = end;
+                kill = b.bytes[start..end].to_vec();
+                b.replace(start..end, &[])
+            }
+            Key::Ctrl(21) => {
+                kill = b.bytes[..b.cursor].to_vec();
+                b.replace(0..b.cursor, &[])
+            }
+            Key::Ctrl(11) => {
+                kill = b.bytes[b.cursor..].to_vec();
+                b.replace(b.cursor..b.bytes.len(), &[])
+            }
+            Key::Ctrl(25) => b.insert(&kill),
+            Key::Ctrl(31) | Key::Ctrl(26) => b.undo(),
+            Key::Alt(b'/') => b.redo(),
+            Key::Alt(13) | Key::Alt(10) => b.insert(b"\n"),
+            Key::Alt(b'e') | Key::Alt(b'v') => {
+                external(&tty, &mut b);
+                render.forget()
+            }
+            Key::Ctrl(12) => {
+                tty.write(b"\x1b[2J\x1b[H");
+                render.forget()
+            }
+            Key::Up | Key::Ctrl(16) => {
+                if !vertical(&mut b, true) && !history.is_empty() {
+                    if hist_index.is_none() {
+                        scratch = b.bytes.clone()
+                    }
+                    let i = hist_index.map_or(0, |i| usize::min(i + 1, history.len() - 1));
+                    hist_index = Some(i);
+                    b.set(history[i].clone())
+                }
+            }
+            Key::Down | Key::Ctrl(14) => {
+                if !vertical(&mut b, false)
+                    && let Some(i) = hist_index
+                {
+                    if i == 0 {
+                        hist_index = None;
+                        b.set(scratch.clone())
+                    } else {
+                        hist_index = Some(i - 1);
+                        b.set(history[i - 1].clone())
+                    }
+                }
+            }
+            Key::Ctrl(18) => {
+                search = true;
+                query.clear();
+                scratch = b.bytes.clone();
+                hist_index = None;
+            }
+            Key::Tab | Key::BackTab if cfg.completions => {
+                id += 1;
+                if worker.request(&request(id, "complete", &b)).is_ok() {
+                    pending = Some((id, b.bytes.clone(), b.cursor, "complete"));
+                } else {
+                    notice = "Completion worker unavailable".into()
+                }
+            }
+            Key::Escape if pending.as_ref().is_some_and(|p| p.3 != "git") => {
+                worker.cancel();
+                pending = None;
+            }
+            _ => {}
+        }
+        if old_bytes != b.bytes {
+            edit_time = Instant::now();
+            if pending.as_ref().is_some_and(|p| p.3 != "git") {
+                worker.cancel();
+                pending = None;
+            }
+        }
+    }
+}

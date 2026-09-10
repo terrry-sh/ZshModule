@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
+export RZSH_ROOT="$root"
+export RZSH_EDITOR=rust
+export RZSH_CONFIG_DIR="${RZSH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/rzsh}"
+export RZSH_STATE_DIR="${RZSH_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/rzsh}"
+rzsh_profile=$(<"$root/target/build-profile")
+case "$rzsh_profile" in debug|release) ;; *) echo 'Invalid build profile; rebuild rzsh.' >&2; exit 1 ;; esac
+export RZSH_WORKER="${RZSH_WORKER:-$root/target/$rzsh_profile/rzsh-worker}"
+export PATH="$root/target/bin:$PATH"
+case ${1:-} in
+    doctor|init|help|--help)
+        exec python3 "$root/scripts/diagnostics.py" "$@" ;;
+esac
+if [[ ${1:-} == --stock ]]; then
+    shift
+    unset RZSH_EDITOR
+    exec "$root/target/zsh-dev" -f "$@"
+fi
+export ZDOTDIR="$root/profile"
+exec "$root/target/zsh-dev" "$@"

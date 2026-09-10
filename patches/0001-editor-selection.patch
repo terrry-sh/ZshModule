@@ -1,0 +1,17 @@
+--- a/Src/init.c
++++ b/Src/init.c
+@@ -1615,8 +1615,12 @@
+ 	if (cmd != ZLE_CMD_TRASH && cmd != ZLE_CMD_RESET_PROMPT &&
+ 	    cmd != ZLE_CMD_REFRESH)
+ 	{
+-	    if (load_module("zsh/zle", NULL, 0) != 1) {
+-		(void)load_module("zsh/compctl", NULL, 0);
++	    /* rzsh: select one editor for this process, before any input. */
++            const char *editor = getenv("RZSH_EDITOR");
++            int rust_editor = editor && !strcmp(editor, "rust");
++            if (load_module(rust_editor ? "rzsh/editor" : "zsh/zle", NULL, 0) != 1) {
++                if (!rust_editor)
++                    (void)load_module("zsh/compctl", NULL, 0);
+ 		ret = zle_entry_ptr(cmd, ap);
+ 		/* Don't execute fallback code */
+ 		cmd = -1;

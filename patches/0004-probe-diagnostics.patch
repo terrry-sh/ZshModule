@@ -1,0 +1,44 @@
+--- a/Src/utils.c
++++ b/Src/utils.c
+@@ -136,6 +136,10 @@
+    %e	int			strerror() message (argument is typically 'errno')
+  */
+ 
++/* Optional private diagnostic stream for the rzsh parse-only adapter. */
++/**/
++mod_export FILE *rzsh_diagnostic_stream;
++
+ static void
+ zwarning(const char *cmd, const char *fmt, va_list ap)
+ {
+@@ -174,6 +178,15 @@
+     va_list ap;
+     VA_DEF_ARG(const char *fmt);
+ 
++    if (rzsh_probe_active && rzsh_diagnostic_stream) {
++        VA_START(ap, fmt);
++        VA_GET_ARG(ap, fmt, const char *);
++        zerrmsg(rzsh_diagnostic_stream, fmt, ap);
++        va_end(ap);
++        if (noerrs < 2) errflag |= ERRFLAG_ERROR;
++        return;
++    }
++
+     if (errflag || noerrs) {
+ 	if (noerrs < 2)
+ 	    errflag |= ERRFLAG_ERROR;
+@@ -214,6 +227,14 @@
+ {
+     va_list ap;
+     VA_DEF_ARG(const char *fmt);
++
++    if (rzsh_probe_active && rzsh_diagnostic_stream) {
++        VA_START(ap, fmt);
++        VA_GET_ARG(ap, fmt, const char *);
++        zerrmsg(rzsh_diagnostic_stream, fmt, ap);
++        va_end(ap);
++        return;
++    }
+ 
+     if (errflag || noerrs)
+ 	return;

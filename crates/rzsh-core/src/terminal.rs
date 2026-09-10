@@ -1,0 +1,538 @@
+//! Terminal ownership is scoped to one editor request. Zsh retains signals/jobs.
+use std::{
+    collections::VecDeque,
+    io,
+    time::{Duration, Instant},
+};
+use unicode_width::UnicodeWidthStr;
+#[derive(Debug, PartialEq, Eq)]
+pub enum Key {
+    Text(Vec<u8>),
+    Paste(Vec<u8>),
+    PasteStatus(&'static str),
+    Ctrl(u8),
+    Alt(u8),
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    Delete,
+    Tab,
+    BackTab,
+    Enter,
+    Escape,
+    Eof,
+}
+struct Paste {
+    bytes: Vec<u8>,
+    tail: VecDeque<u8>,
+    started: Instant,
+    discarded: bool,
+}
+pub struct Terminal {
+    pub fd: i32,
+    saved: libc::termios,
+    pending: VecDeque<u8>,
+    paste: Option<Paste>,
+}
+impl Terminal {
+    pub fn new(fd: i32) -> io::Result<Self> {
+        unsafe {
+            let mut saved = std::mem::zeroed();
+            if libc::tcgetattr(fd, &mut saved) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut raw = saved;
+            libc::cfmakeraw(&mut raw);
+            if libc::tcsetattr(fd, libc::TCSANOW, &raw) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let t = Self {
+                fd,
+                saved,
+                pending: VecDeque::new(),
+                paste: None,
+            };
+            t.write(b"\x1b[?2004h");
+            Ok(t)
+        }
+    }
+    pub fn write(&self, mut s: &[u8]) {
+        while !s.is_empty() {
+            let n = unsafe { libc::write(self.fd, s.as_ptr().cast(), s.len()) };
+            if n > 0 {
+                s = &s[n as usize..]
+            } else if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+    }
+    pub fn dimensions(&self) -> (usize, usize) {
+        unsafe {
+            let mut size: libc::winsize = std::mem::zeroed();
+            libc::ioctl(self.fd, libc::TIOCGWINSZ, &mut size);
+            (
+                if size.ws_col > 1 {
+                    size.ws_col as usize
+                } else {
+                    80
+                },
+                if size.ws_row > 1 {
+                    size.ws_row as usize
+                } else {
+                    24
+                },
+            )
+        }
+    }
+    fn byte(&mut self, ms: i32) -> io::Result<Option<u8>> {
+        if let Some(b) = self.pending.pop_front() {
+            return Ok(Some(b));
+        }
+        let mut p = libc::pollfd {
+            fd: self.fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let n = unsafe { libc::poll(&mut p, 1, ms) };
+        if n < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                return Ok(None);
+            }
+            return Err(io::Error::last_os_error());
+        }
+        if n == 0 {
+            return Ok(None);
+        }
+        // Do not consume input destined for the command Zsh is about to run.
+        let mut bytes = [0; 1];
+        let n = unsafe { libc::read(self.fd, bytes.as_mut_ptr().cast(), bytes.len()) };
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "terminal closed",
+            ));
+        }
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.pending.extend(&bytes[..n as usize]);
+        Ok(self.pending.pop_front())
+    }
+    fn paste_key(&mut self) -> io::Result<Option<Key>> {
+        let mut paste = self.paste.take().unwrap();
+        if !paste.discarded && paste.started.elapsed() > Duration::from_secs(30) {
+            paste.discarded = true;
+            paste.bytes.clear();
+            self.paste = Some(paste);
+            return Ok(Some(Key::PasteStatus(
+                "Paste timed out; discarding until its end marker.",
+            )));
+        }
+        // Return regularly so Zsh can process signals and provider deadlines.
+        for index in 0..4096 {
+            let Some(byte) = self.byte(if index == 0 { 30 } else { 0 })? else {
+                break;
+            };
+            paste.tail.push_back(byte);
+            if paste.tail.len() > 6 {
+                paste.tail.pop_front();
+            }
+            if !paste.discarded {
+                paste.bytes.push(byte);
+            }
+            if paste.tail.iter().copied().eq(b"\x1b[201~".iter().copied()) {
+                return if paste.discarded || paste.bytes.len().saturating_sub(6) > 1024 * 1024 {
+                    Ok(Some(Key::PasteStatus("Paste discarded.")))
+                } else {
+                    paste.bytes.truncate(paste.bytes.len() - 6);
+                    Ok(Some(Key::Paste(paste.bytes)))
+                };
+            }
+            if !paste.discarded && paste.bytes.len() > 1024 * 1024 + 6 {
+                paste.discarded = true;
+                paste.bytes.clear();
+                self.paste = Some(paste);
+                return Ok(Some(Key::PasteStatus(
+                    "Paste exceeds 1 MiB; discarding until its end marker.",
+                )));
+            }
+        }
+        self.paste = Some(paste);
+        Ok(None)
+    }
+    pub fn key(&mut self) -> io::Result<Option<Key>> {
+        if self.paste.is_some() {
+            return self.paste_key();
+        }
+        let Some(c) = self.byte(30)? else {
+            return Ok(None);
+        };
+        Ok(Some(match c {
+            9 => Key::Tab,
+            10 | 13 => Key::Enter,
+            127 => Key::Ctrl(8),
+            0..=26 | 28..=31 => Key::Ctrl(c),
+            27 => {
+                let Some(next) = self.byte(30)? else {
+                    return Ok(Some(Key::Escape));
+                };
+                if next != b'[' && next != b'O' {
+                    Key::Alt(next)
+                } else {
+                    let mut seq = vec![next];
+                    while seq.len() < 32 {
+                        let Some(b) = self.byte(30)? else { break };
+                        seq.push(b);
+                        if (0x40..=0x7e).contains(&b) {
+                            break;
+                        }
+                    }
+                    match seq.as_slice() {
+                        b"[A" | b"OA" => Key::Up,
+                        b"[B" | b"OB" => Key::Down,
+                        b"[C" | b"OC" => Key::Right,
+                        b"[D" | b"OD" => Key::Left,
+                        b"[H" | b"OH" | b"[1~" => Key::Home,
+                        b"[F" | b"OF" | b"[4~" => Key::End,
+                        b"[3~" => Key::Delete,
+                        b"[Z" => Key::BackTab,
+                        b"[1;3C" | b"[1;5C" => Key::Alt(b'f'),
+                        b"[1;3D" | b"[1;5D" => Key::Alt(b'b'),
+                        b"[200~" => {
+                            self.paste = Some(Paste {
+                                bytes: vec![],
+                                tail: VecDeque::new(),
+                                started: Instant::now(),
+                                discarded: false,
+                            });
+                            return Ok(None);
+                        }
+                        _ => Key::Escape,
+                    }
+                }
+            }
+            _ => {
+                let mut text = vec![c];
+                let extra = if c & 0xe0 == 0xc0 {
+                    1
+                } else if c & 0xf0 == 0xe0 {
+                    2
+                } else if c & 0xf8 == 0xf0 {
+                    3
+                } else {
+                    0
+                };
+                for _ in 0..extra {
+                    if let Some(b) = self.byte(10)? {
+                        if b & 0xc0 == 0x80 {
+                            text.push(b)
+                        } else {
+                            self.pending.push_front(b);
+                            break;
+                        }
+                    }
+                }
+                Key::Text(text)
+            }
+        }))
+    }
+    pub fn cooked<F, T>(&self, f: F) -> T
+    where
+        F: FnOnce() -> T,
+    {
+        self.write(b"\x1b[0m\x1b[?2004l\r\n");
+        unsafe {
+            libc::tcsetattr(self.fd, libc::TCSANOW, &self.saved);
+        }
+        let result = f();
+        unsafe {
+            let mut raw = self.saved;
+            libc::cfmakeraw(&mut raw);
+            libc::tcsetattr(self.fd, libc::TCSANOW, &raw);
+        }
+        self.write(b"\x1b[?2004h");
+        result
+    }
+}
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.write(b"\x1b[0m\x1b[?2004l");
+        unsafe {
+            libc::tcsetattr(self.fd, libc::TCSANOW, &self.saved);
+        }
+    }
+}
+/// Untrusted bytes never become terminal controls. Invalid bytes remain reversible in the buffer.
+pub fn visible(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        match std::str::from_utf8(&bytes[pos..]) {
+            Ok(s) => {
+                for c in s.chars() {
+                    if c.is_control() {
+                        out.push_str(&format!("\\x{:02x}", c as u32))
+                    } else {
+                        out.push(c)
+                    }
+                }
+                break;
+            }
+            Err(e) => {
+                let n = e.valid_up_to();
+                if n > 0 {
+                    out.push_str(&visible(&bytes[pos..pos + n]));
+                    pos += n
+                } else {
+                    out.push_str(&format!("\\x{:02x}", bytes[pos]));
+                    pos += 1
+                }
+            }
+        }
+    }
+    out
+}
+/// A complete immutable view of the current editor state.
+pub struct Frame<'a> {
+    pub header: &'a str,
+    pub marker: &'a str,
+    pub bytes: &'a [u8],
+    pub cursor: usize,
+    pub suggestion: &'a [u8],
+    pub menu: &'a [String],
+    pub highlight: bool,
+    pub light: bool,
+}
+struct Layout {
+    lines: Vec<String>,
+    caret: (usize, usize),
+}
+fn clipped(text: &str, width: usize, keep_end: bool) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    if text.width() <= width {
+        return text.into();
+    }
+    let mut glyphs: Vec<&str> = text.graphemes(true).collect();
+    if keep_end {
+        glyphs.reverse();
+    }
+    let mut cells = 1;
+    let mut kept = vec![];
+    for g in glyphs {
+        if cells + g.width() > width {
+            break;
+        }
+        cells += g.width();
+        kept.push(g);
+    }
+    if keep_end {
+        kept.reverse();
+        format!("…{}", kept.concat())
+    } else {
+        format!("{}…", kept.concat())
+    }
+}
+impl Frame<'_> {
+    fn layout(&self, cols: usize) -> Layout {
+        use unicode_segmentation::UnicodeSegmentation;
+        let width = cols.saturating_sub(1).max(1);
+        let mut lines = vec![String::new()];
+        let mut column = 0;
+        let mut caret = (0, 0);
+        fn append(lines: &mut Vec<String>, col: &mut usize, width: usize, text: &str, color: &str) {
+            for g in text.graphemes(true) {
+                if g == "\n" {
+                    lines.push(String::new());
+                    *col = 0;
+                    continue;
+                }
+                // A terminal one cell wide cannot represent a wide glyph.
+                let g = if g.width() > width { "?" } else { g };
+                let cells = g.width();
+                if *col + cells > width {
+                    lines.push(String::new());
+                    *col = 0;
+                }
+                let line = lines.last_mut().unwrap();
+                line.push_str(color);
+                line.push_str(g);
+                if !color.is_empty() {
+                    line.push_str("\x1b[0m");
+                }
+                *col += cells;
+            }
+        }
+        let muted = if self.light {
+            "\x1b[38;5;240m"
+        } else {
+            "\x1b[90m"
+        };
+        if !self.header.is_empty() {
+            append(
+                &mut lines,
+                &mut column,
+                width,
+                &clipped(self.header, width, true),
+                "",
+            );
+            lines.push(String::new());
+            column = 0;
+        }
+        append(&mut lines, &mut column, width, self.marker, "");
+        let b = crate::buffer::Buffer {
+            bytes: self.bytes.to_vec(),
+            cursor: self.cursor,
+            ..Default::default()
+        };
+        let bounds = b.boundaries();
+        let tokens = if self.highlight {
+            crate::syntax::tokens(self.bytes)
+        } else {
+            vec![]
+        };
+        let mut token_index = 0;
+        for pair in bounds.windows(2) {
+            let part = &self.bytes[pair[0]..pair[1]];
+            let shown = if part == b"\n" {
+                "\n... ".into()
+            } else {
+                visible(part)
+            };
+            let next_width = shown
+                .graphemes(true)
+                .next()
+                .map_or(0, UnicodeWidthStr::width)
+                .min(width);
+            if part != b"\n" && column + next_width > width {
+                lines.push(String::new());
+                column = 0;
+            }
+            if pair[0] == self.cursor {
+                caret = (lines.len() - 1, column);
+            }
+            while token_index < tokens.len() && tokens[token_index].end <= pair[0] {
+                token_index += 1;
+            }
+            let color = tokens
+                .get(token_index)
+                .filter(|t| t.start <= pair[0])
+                .map_or("", |t| match (t.kind, self.light) {
+                    (1, false) => "\x1b[36m",
+                    (1, true) => "\x1b[34m",
+                    (2, false) => "\x1b[33m",
+                    (2, true) => "\x1b[38;5;130m",
+                    (3, _) => "\x1b[35m",
+                    (4 | 5, _) => muted,
+                    _ => "",
+                });
+            append(&mut lines, &mut column, width, &shown, color);
+        }
+        if self.cursor == self.bytes.len() {
+            caret = (lines.len() - 1, column);
+        }
+        append(
+            &mut lines,
+            &mut column,
+            width,
+            &visible(self.suggestion),
+            muted,
+        );
+        for entry in self.menu.iter().take(8) {
+            lines.push(String::new());
+            column = 0;
+            append(
+                &mut lines,
+                &mut column,
+                width,
+                &clipped(entry, width, false),
+                "",
+            );
+        }
+        Layout { lines, caret }
+    }
+}
+#[derive(Default)]
+pub struct Renderer {
+    cursor_row: usize,
+}
+impl Renderer {
+    pub fn forget(&mut self) {
+        self.cursor_row = 0;
+    }
+    pub fn draw(&mut self, t: &Terminal, frame: &Frame<'_>) {
+        let (cols, height) = t.dimensions();
+        let Layout { lines, caret } = frame.layout(cols);
+        let start = caret.0.saturating_sub(height.saturating_sub(3));
+        let end = (start + height.saturating_sub(1).max(1)).min(lines.len());
+        let mut output = String::from("\r");
+        if self.cursor_row > 0 {
+            output += &format!("\x1b[{}A", self.cursor_row);
+        }
+        output += "\x1b[J";
+        output += &lines[start..end].join("\r\n");
+        output += "\x1b[0m\r";
+        let up = end - 1 - caret.0;
+        if up > 0 {
+            output += &format!("\x1b[{up}A");
+        }
+        if caret.1 > 0 {
+            output += &format!("\x1b[{}C", caret.1);
+        }
+        t.write(output.as_bytes());
+        self.cursor_row = caret.0 - start;
+    }
+    pub fn finish(&mut self, t: &Terminal) {
+        t.write(b"\x1b[0m\x1b[J\r\n");
+        self.forget();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn frame(bytes: &[u8], cursor: usize) -> Frame<'_> {
+        Frame {
+            header: "",
+            marker: "> ",
+            bytes,
+            cursor,
+            suggestion: &[],
+            menu: &[],
+            highlight: false,
+            light: false,
+        }
+    }
+    #[test]
+    fn wrapped_cursor_and_wide_graphemes() {
+        let f = frame("abc界e\u{301}".as_bytes(), 3);
+        let l = f.layout(7);
+        assert_eq!(l.caret, (1, 0));
+        assert_eq!(l.lines, ["> abc", "界e\u{301}"]);
+        assert_eq!(frame(b"a\nb", 2).layout(20).caret, (1, 4));
+        assert!(
+            frame("界".as_bytes(), 0)
+                .layout(2)
+                .lines
+                .iter()
+                .all(|l| l.width() <= 1)
+        );
+    }
+    #[test]
+    fn header_and_menu_stay_one_row_each() {
+        let rows = ["A very long completion description".into()];
+        let mut f = frame(b"x", 1);
+        f.header = "/a/very/long/directory  exit 1";
+        f.menu = &rows;
+        let l = f.layout(15);
+        assert_eq!(l.lines.len(), 3);
+        assert!(l.lines[0].ends_with("exit 1"));
+        assert!(l.lines[2].ends_with('…'));
+        assert!(l.lines.iter().all(|s| s.width() < 15));
+    }
+    #[test]
+    fn control_bytes_cannot_become_terminal_sequences() {
+        assert_eq!(visible(b"a\x1b[31m\xff\x07"), "a\\x1b[31m\\xff\\x07");
+    }
+}
