@@ -14,7 +14,9 @@ abbreviations, suggestions, highlighting and completion selection. No Fish
 process or library is a runtime dependency. Completion definitions here are
 native implementations, not copied Fish scripts.
 
-Fish-style nonmodal bindings are the default. Vi mode follows v1. Replacing ZLE
+Fish-style nonmodal bindings are the default. Vi mode is the very last planned
+work, after all other selected milestones including packaging and rollback.
+Replacing ZLE
 means its widgets and plugins are outside the compatibility contract. Existing
 Zsh completion functions and prompt frameworks are also outside the initial
 contract. A separate launcher and configuration prevent accidental mixing of
@@ -104,6 +106,11 @@ between batches. NUL is excluded and CRLF/CR normalize to LF in pasted input.
 The renderer models terminal cells separately from
 bytes, clips headers/menu rows, wraps input and keeps a viewport around the
 cursor. Prompt and provider text cannot inject terminal control sequences.
+Queued keystrokes share a redraw, with an 8 ms scheduling interval during
+continuous input. Readiness checks do not consume bytes; input after Enter stays
+available to the running command. Host events still run between keys, with the
+current line mirrored before traps run. Appending at the end needs no scan to
+find the cursor's next grapheme boundary.
 
 The first prompt is two lines, directory and Git context above an input marker.
 It adds nonzero status, duration of at least one second, root and SSH indicators.
@@ -120,7 +127,12 @@ step. Expanded input is what Zsh receives and records.
 Suggestions use Zsh history, with optional directory affinity and debounced
 native completion fallback. Acceptance is explicit, whole or one word at a
 time. Ctrl-R finds substrings and leaves a selected result editable. Zsh owns
-cross-session history storage and options. Affinity stores a command fingerprint
+cross-session history storage and options. The history picker also supports
+optional fuzzy matching, a directory filter and a scrollable multiline preview.
+Escape restores the exact draft/cursor. Idle shared-history refresh preserves
+the selected command; the supported import limits are recorded in
+[FEATURES.md](FEATURES.md).
+Affinity stores a command fingerprint
 and directory; it is optional ranking metadata, not a second command history.
 It uses a private temporary file, atomic rename and a nonblocking advisory lock.
 The adapter walks Zsh's history ring once when copying the retained 10,000-entry
@@ -137,6 +149,11 @@ using Zsh-safe quoting, rather than concatenating executable source.
 
 Worker pipes are nonblocking in the editor. A request has a one-second deadline.
 Cancellation kills the worker process group, including provider descendants.
+Escape and Ctrl-G both cancel a pending completion. Nonblocking setup errors
+retire the child. Reads assemble exactly one bounded frame, preserving a complete
+reply even if the worker exits immediately afterward. Malformed/truncated replies
+retire the worker; the next request starts a fresh child. Fragmented replies and
+interrupted system calls are tolerated.
 A changed input/cursor invalidates stale results; protocol/version/ID mismatches
 are discarded. Provider failures leave editing operational. Git status is
 asynchronous and tied to the prompt's directory.
@@ -152,12 +169,14 @@ and local tool configuration, like other shell tools. Initial providers cover:
 | Git | Subcommands/options, refs, remotes, tracked/untracked paths, leading directory options |
 | Cargo | Common commands/options, package/bin/feature metadata |
 | rustup | Common actions, toolchain/component/target lists |
-| Homebrew | Common commands/options and installed formulae |
-| SSH | Literal Host aliases and unhashed known hosts |
+| Homebrew | Common commands/options and installed formulae/casks |
+| SSH | Literal Host aliases, bounded Include traversal and unhashed known hosts |
 
 The menu supports filtering, navigation, insertion and cancellation. Current
-providers are a subset; contextual option/value handling, SSH Include/Match,
-casks and richer descriptions are follow-up provider work. A 750 ms completion
+providers are a subset. F1 adds contextual option values, literal env/sudo wrapper
+recognition, Cargo package/bin/feature filtering and mid-command replacement.
+The [feature guide](FEATURES.md) records the supported matrix and limitations;
+SSH Match evaluation remains deferred. A 750 ms completion
 cache holds at most 32 entries and 4 MiB. Keys include directory, input/cursor,
 PATH, home and the shell symbol snapshot. It stores plain data across prompts,
 with no worker handle inherited across shell execution. The worker itself lives
@@ -168,8 +187,13 @@ buffer. Provider stdout and protocol frames are capped at 2 MiB.
 ## Configuration, build and rollout
 
 TOML uses defaults and rejects unknown settings. An invalid reload keeps the
-last good configuration. Runtime abbreviation changes are explicit and
-session-local. Optional `init.zsh` provides shell setup in the isolated profile.
+last good configuration. The action registry supplies named actions, effective
+bindings and the searchable action picker. Binding overrides apply only during
+editing; overlay navigation and running-program input retain their own rules.
+Abbreviation add/erase operations are session-local; explicit save/remove-saved
+operations atomically update a dedicated managed file under a lock. Precedence
+is main config, saved definitions, then init/session overrides.
+Optional `init.zsh` provides shell setup in the isolated profile.
 History/settings can be redirected with XDG or RZSH directory overrides.
 `rzsh doctor` checks the host, module/probe, worker protocol and configuration;
 `rzsh init` creates an example without overwriting it.

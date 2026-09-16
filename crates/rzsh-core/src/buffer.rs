@@ -21,11 +21,13 @@ impl Buffer {
         self.cursor = range.start + bytes.len();
         self.bytes.splice(range, bytes.iter().copied());
         // Insertion can join an adjacent combining mark or ZWJ sequence.
-        self.cursor = self
-            .boundaries()
-            .into_iter()
-            .find(|&i| i >= self.cursor)
-            .unwrap_or(self.bytes.len());
+        if self.cursor < self.bytes.len() {
+            self.cursor = self
+                .boundaries()
+                .into_iter()
+                .find(|&i| i >= self.cursor)
+                .unwrap_or(self.bytes.len());
+        }
     }
     pub fn insert(&mut self, bytes: &[u8]) {
         self.replace(self.cursor..self.cursor, bytes);

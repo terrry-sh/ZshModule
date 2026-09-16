@@ -15,6 +15,8 @@ use std::{
 };
 pub trait Host {
     fn probe(&self, bytes: &[u8]) -> i32;
+    fn refresh_history(&self) -> u64;
+    fn inspect(&self, bytes: &[u8]) -> crate::diagnostics::Inspection;
     fn line(&self, bytes: &[u8], cursor: usize);
     fn events(&self) -> i32;
     fn value(&self, key: i32, index: i32) -> Vec<u8>;
@@ -73,6 +75,12 @@ fn names(host: &impl Host, key: i32) -> Vec<Vec<u8>> {
     }
     out
 }
+fn history_snapshot(host: &impl Host) -> Vec<Vec<u8>> {
+    (0..10001)
+        .map(|i| host.value(2, i))
+        .filter(|line| !line.is_empty())
+        .collect()
+}
 fn suggestion<'a>(b: &Buffer, history: &'a [Vec<u8>]) -> &'a [u8] {
     if b.cursor != b.bytes.len() || b.bytes.is_empty() {
         return &[];
@@ -106,26 +114,6 @@ fn prompt(cwd: &[u8], home: &[u8], git: &str, status: i32, duration: f64) -> Str
         out.push_str(&format!("  {duration:.1}s"))
     }
     out
-}
-fn remap(key: Key, c: &config::Config) -> Key {
-    let name = match key {
-        Key::Ctrl(18) => "ctrl-r",
-        Key::Ctrl(6) => "ctrl-f",
-        Key::Ctrl(5) => "ctrl-e",
-        Key::Alt(b'f') => "alt-f",
-        Key::Alt(b'e') => "alt-e",
-        Key::Tab => "tab",
-        _ => return key,
-    };
-    match c.keybindings.get(name).map(String::as_str) {
-        Some("history-search") => Key::Ctrl(18),
-        Some("accept-suggestion") => Key::Right,
-        Some("accept-word") => Key::Alt(b'f'),
-        Some("external-editor") => Key::Alt(b'e'),
-        Some("complete") => Key::Tab,
-        Some("end-of-line") => Key::End,
-        _ => key,
-    }
 }
 fn vertical(b: &mut Buffer, up: bool) -> bool {
     let start = b.bytes[..b.cursor]
@@ -176,6 +164,7 @@ fn normalize_paste(bytes: &[u8]) -> Vec<u8> {
 }
 pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) -> ReadResult {
     let cfg = config::current();
+    let bindings = crate::actions::bindings(&cfg.keybindings).expect("validated configuration");
     let Ok(mut tty) = Terminal::new(fd) else {
         return ReadResult::Eof;
     };
@@ -191,7 +180,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     let mut id = 1u64;
     let mut pending: Option<(u64, Vec<u8>, usize, &str)> = None;
     let request = |id, kind: &str, b: &Buffer| Request {
-        version: 1,
+        version: crate::protocol::VERSION,
         id,
         kind: kind.into(),
         cwd: cwd.clone(),
@@ -209,29 +198,29 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     if context == 0 && worker.request(&request(id, "git", &b)).is_ok() {
         pending = Some((id, vec![], 0, "git"));
     }
-    let mut history = Vec::new();
-    if flags & 1 != 0 {
-        let mut seen = std::collections::HashSet::new();
-        for i in 0..10001 {
-            let s = host.value(2, i);
-            if !s.is_empty() && seen.insert(s.clone()) {
-                history.push(s)
-            }
-        }
-    }
+    let mut history = if flags & 1 != 0 {
+        history_snapshot(host)
+    } else {
+        vec![]
+    };
+    let mut history_version = 0;
+    let mut history_checked = Instant::now();
+    let mut affinity = crate::history::affinity(&cwd);
     // Affinity and provider suggestions must not reorder or invent Zsh history.
     let mut suggestion_history = history.clone();
     crate::history::rank(&mut suggestion_history, &cwd);
     let mut hist_index = None;
     let mut scratch = Vec::new();
-    let mut search = false;
-    let mut query = Vec::new();
+    let mut search: Option<crate::history_picker::Picker> = None;
     let mut menu: Vec<Candidate> = vec![];
+    let mut action_menu = false;
     let mut filter = String::new();
     let mut selected = 0;
     let mut notice = String::new();
+    let mut inspection: Option<(Vec<u8>, crate::diagnostics::Inspection)> = None;
     let mut abbr_blocked = false;
     let mut dirty = true;
+    let mut painted = Instant::now();
     let mut dimensions = tty.dimensions();
     let mut edit_time = Instant::now();
     let mut auto_requested = vec![];
@@ -245,6 +234,15 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         visible(&host.value(4, 0))
     };
     loop {
+        if inspection
+            .as_ref()
+            .is_some_and(|(bytes, _)| *bytes != b.bytes)
+        {
+            inspection = None;
+        }
+        if dirty {
+            host.line(&b.bytes, b.cursor);
+        }
         let events = host.events();
         if events & 12 != 0 {
             render.finish(&tty);
@@ -271,16 +269,19 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 dirty = true
             } else if bytes == b.bytes && cursor == b.cursor {
                 if purpose == "complete" {
+                    notice = response
+                        .error
+                        .as_deref()
+                        .map(|s| visible(s.as_bytes()))
+                        .unwrap_or_else(|| {
+                            response
+                                .outcome
+                                .notice(!response.candidates.is_empty())
+                                .into()
+                        });
                     menu = response.candidates;
                     filter.clear();
                     selected = 0;
-                    notice = response.error.unwrap_or_else(|| {
-                        if menu.is_empty() {
-                            "No completions".into()
-                        } else {
-                            String::new()
-                        }
-                    });
                     dirty = true
                 } else if let Some(candidate) = response.candidates.first() {
                     let mut full = b.bytes.clone();
@@ -297,7 +298,26 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             notice = "Provider unavailable".into();
             dirty = true;
         }
-        let ghost = if cfg.suggestions && !search && menu.is_empty() {
+        if let Some(picker) = search.as_mut()
+            && history_checked.elapsed() >= Duration::from_secs(1)
+            && !tty.input_waiting()
+        {
+            history_checked = Instant::now();
+            let version = if flags & 1 != 0 {
+                host.refresh_history()
+            } else {
+                0
+            };
+            if version != history_version {
+                let selected = picker.selected(&history).cloned();
+                history = history_snapshot(host);
+                affinity = crate::history::affinity(&cwd);
+                history_version = version;
+                picker.refresh(&history, &affinity, selected.as_deref());
+                dirty = true;
+            }
+        }
+        let ghost = if cfg.suggestions && search.is_none() && menu.is_empty() {
             suggestion(&b, &suggestion_history)
         } else {
             &[]
@@ -309,7 +329,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             && b.cursor == b.bytes.len()
             && !worker.busy()
             && menu.is_empty()
-            && !search
+            && search.is_none()
             && edit_time.elapsed() > Duration::from_millis(150)
             && auto_requested != b.bytes
         {
@@ -318,6 +338,12 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             if worker.request(&request(id, "complete", &b)).is_ok() {
                 pending = Some((id, b.bytes.clone(), b.cursor, "suggest"));
             }
+        }
+        if let Some(picker) = search.as_mut()
+            && picker.dirty
+            && (!tty.input_waiting() || painted.elapsed() >= Duration::from_millis(8))
+        {
+            picker.refresh(&history, &affinity, None);
         }
         let choices: Vec<usize> = menu
             .iter()
@@ -334,13 +360,17 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             selected = 0
         }
         let mut rows = vec![];
-        if search {
-            rows.push(format!("history: {}", visible(&query)));
-            if hist_index.is_none() && !query.is_empty() {
-                rows.push("No matching history".into());
-            }
+        if let Some(picker) = &search {
+            rows = picker.rows(&history);
         } else if !menu.is_empty() {
-            rows.push(format!("complete: {}", visible(filter.as_bytes())));
+            rows.push(format!(
+                "{}: {}",
+                if action_menu { "actions" } else { "complete" },
+                visible(filter.as_bytes())
+            ));
+            if !notice.is_empty() {
+                rows.push(visible(notice.as_bytes()));
+            }
             for (position, &i) in choices
                 .iter()
                 .enumerate()
@@ -362,7 +392,9 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             rows.push("Completing…".into());
             dirty = true
         } else if !notice.is_empty() {
-            rows.push(notice.clone());
+            rows.push(visible(notice.as_bytes()));
+        } else if let Some((_, diagnostic)) = &inspection {
+            rows.push(diagnostic.row());
         }
         let header = if context == 0 {
             prompt(&cwd, &home, &git, status, duration)
@@ -370,52 +402,89 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             String::new()
         };
         if dirty {
-            host.line(&b.bytes, b.cursor);
-            render.draw(
-                &tty,
-                &Frame {
-                    header: &header,
-                    marker: &marker,
-                    bytes: &b.bytes,
-                    cursor: b.cursor,
-                    suggestion: ghost,
-                    menu: &rows,
-                    highlight: cfg.highlighting,
-                    light: cfg.theme == "light",
-                },
-            );
-            dirty = false;
+            // Collapse queued keystrokes into a frame, while regularly painting
+            // continuous input and still returning to the host for every key.
+            if !tty.input_waiting() || painted.elapsed() >= Duration::from_millis(8) {
+                render.draw(
+                    &tty,
+                    &Frame {
+                        header: &header,
+                        marker: &marker,
+                        bytes: &b.bytes,
+                        cursor: b.cursor,
+                        suggestion: ghost,
+                        menu: &rows,
+                        highlight: cfg.highlighting,
+                        light: cfg.theme == "light",
+                        diagnostic: inspection
+                            .as_ref()
+                            .filter(|(_, d)| d.status == 2)
+                            .map(|(_, d)| &d.range),
+                    },
+                );
+                dirty = false;
+                painted = Instant::now();
+            }
         }
-        let key = match tty.key() {
-            Ok(Some(k)) => remap(k, &cfg),
+        let mut key = match tty.key() {
+            Ok(Some(k)) => {
+                if search.is_none() && menu.is_empty() {
+                    crate::actions::remap(k, &bindings)
+                } else {
+                    k
+                }
+            }
             Ok(None) => continue,
             Err(_) => return ReadResult::Eof,
         };
         dirty = true;
-        notice.clear();
-        if search {
+        if menu.is_empty() {
+            notice.clear();
+        }
+        if let Some(picker) = search.as_mut() {
+            // Coalesce a queued query burst, but resolve it before any action
+            // that can navigate or accept a result.
+            if picker.dirty && !matches!(key, Key::Text(_) | Key::Paste(_) | Key::Ctrl(8)) {
+                picker.refresh(&history, &affinity, None);
+            }
             match key {
                 Key::Escape | Key::Ctrl(7) => {
-                    search = false;
-                    b.set(scratch.clone());
+                    b = picker.draft.clone();
+                    search = None;
                     continue;
                 }
                 Key::Enter => {
-                    search = false;
+                    let chosen = picker.selected(&history).cloned();
+                    b = picker.draft.clone();
+                    if let Some(line) = chosen {
+                        b.set(line);
+                    }
+                    search = None;
+                    hist_index = None;
                     continue;
                 }
-                Key::Text(text) => query.extend(text),
-                Key::Ctrl(8) => {
-                    query.pop();
+                Key::Text(text) | Key::Paste(text) => picker.query.insert(&normalize_paste(&text)),
+                Key::Ctrl(8) => picker.query.backspace(),
+                Key::Ctrl(18) | Key::Down | Key::Tab => {
+                    picker.move_by(true);
+                    continue;
                 }
-                Key::Ctrl(18) => {
-                    let from = hist_index.map_or(0, |i: usize| i + 1);
-                    if let Some((i, s)) = history.iter().enumerate().skip(from).find(|(_, s)| {
-                        query.is_empty() || s.windows(query.len()).any(|w| w == query)
-                    }) {
-                        hist_index = Some(i);
-                        b.set(s.clone())
+                Key::Up | Key::BackTab => {
+                    picker.move_by(false);
+                    continue;
+                }
+                Key::Alt(b'f') => picker.fuzzy = !picker.fuzzy,
+                Key::Alt(b'd') => picker.directory = !picker.directory,
+                Key::Alt(b'n') => {
+                    if let Some(line) = picker.selected(&history) {
+                        let count = line.split(|&b| b == b'\n').count();
+                        picker.preview_offset =
+                            (picker.preview_offset + 2).min(count.saturating_sub(1));
                     }
+                    continue;
+                }
+                Key::Alt(b'p') => {
+                    picker.preview_offset = picker.preview_offset.saturating_sub(2);
                     continue;
                 }
                 Key::Ctrl(3) => {
@@ -424,23 +493,15 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 }
                 _ => continue,
             }
-            if let Some((i, s)) = history
-                .iter()
-                .enumerate()
-                .find(|(_, s)| query.is_empty() || s.windows(query.len()).any(|w| w == query))
-            {
-                hist_index = Some(i);
-                b.set(s.clone())
-            } else {
-                hist_index = None;
-                b.set(scratch.clone());
-            }
+            picker.dirty = true;
             continue;
         }
         if !menu.is_empty() {
             match key {
                 Key::Escape | Key::Ctrl(7) => {
                     menu.clear();
+                    notice.clear();
+                    action_menu = false;
                     continue;
                 }
                 Key::Tab | Key::Down => {
@@ -465,24 +526,67 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                     continue;
                 }
                 Key::Enter | Key::Right => {
-                    if let Some(&i) = choices.get(selected) {
-                        let c = &menu[i];
+                    let Some(&i) = choices.get(selected) else {
+                        continue;
+                    };
+                    let c = &menu[i];
+                    if action_menu {
+                        key = crate::actions::invoke(crate::actions::find(&c.label).unwrap());
+                        menu.clear();
+                        notice.clear();
+                        action_menu = false;
+                    } else {
                         let mut insertion = c.insert.clone();
-                        if c.kind != "directory" && c.kind != "variable" {
+                        if c.end == b.bytes.len() && c.kind != "directory" && c.kind != "variable" {
                             insertion.push(b' ');
                         }
                         b.replace(c.start..c.end, &insertion);
+                        menu.clear();
+                        notice.clear();
+                        continue;
                     }
-                    menu.clear();
-                    continue;
                 }
                 _ => {
                     menu.clear();
+                    notice.clear();
+                    action_menu = false;
                 }
             }
         }
         let old_bytes = b.bytes.clone();
         match key {
+            Key::Alt(b'i') => {
+                // Deliberate, synchronous host callback. Idle inspection remains
+                // disabled until measured; the parser never runs in a worker.
+                inspection = Some((b.bytes.clone(), host.inspect(&b.bytes)));
+            }
+            Key::Alt(b'x') => {
+                worker.cancel();
+                pending = None;
+                action_menu = true;
+                filter.clear();
+                selected = 0;
+                menu = crate::actions::ACTIONS
+                    .iter()
+                    .map(|a| Candidate {
+                        start: 0,
+                        end: 0,
+                        insert: vec![],
+                        label: a.name.into(),
+                        description: format!(
+                            "{} [{}]",
+                            a.description,
+                            bindings
+                                .iter()
+                                .filter(|(_, name)| name.as_str() == a.name)
+                                .map(|(key, _)| key.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        kind: "action".into(),
+                    })
+                    .collect();
+            }
             Key::Ctrl(3) => {
                 render.finish(&tty);
                 tty.write(b"^C\r\n");
@@ -515,6 +619,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                             menu: &[],
                             highlight: cfg.highlighting,
                             light: cfg.theme == "light",
+                            diagnostic: None,
                         },
                     );
                     render.finish(&tty);
@@ -634,20 +739,35 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 }
             }
             Key::Ctrl(18) => {
-                search = true;
-                query.clear();
-                scratch = b.bytes.clone();
-                hist_index = None;
+                worker.cancel();
+                pending = None;
+                if flags & 1 != 0 {
+                    history_version = host.refresh_history();
+                    history = history_snapshot(host);
+                }
+                history_checked = Instant::now();
+                affinity = crate::history::affinity(&cwd);
+                let mut picker = crate::history_picker::Picker::new(
+                    &b,
+                    cfg.history_match == "fuzzy",
+                    cfg.history_directory,
+                );
+                picker.refresh(&history, &affinity, None);
+                search = Some(picker);
             }
-            Key::Tab | Key::BackTab if cfg.completions => {
+            Key::Tab | Key::BackTab | Key::CompleteRefresh if cfg.completions => {
                 id += 1;
-                if worker.request(&request(id, "complete", &b)).is_ok() {
+                pending = None;
+                if worker
+                    .request_with_refresh(&request(id, "complete", &b), key == Key::CompleteRefresh)
+                    .is_ok()
+                {
                     pending = Some((id, b.bytes.clone(), b.cursor, "complete"));
                 } else {
                     notice = "Completion worker unavailable".into()
                 }
             }
-            Key::Escape if pending.as_ref().is_some_and(|p| p.3 != "git") => {
+            Key::Escape | Key::Ctrl(7) if pending.as_ref().is_some_and(|p| p.3 != "git") => {
                 worker.cancel();
                 pending = None;
             }

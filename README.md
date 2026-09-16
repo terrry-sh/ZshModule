@@ -8,6 +8,10 @@ a searchable completion menu. Apple Silicon macOS is the first validation target
 This is an experimental development bundle. The implementation and remaining
 acceptance gates are recorded in [the milestones](docs/MILESTONES.md); the
 architecture and compatibility decisions are in [the design](docs/DESIGN.md).
+Feature scope is in the [roadmap](docs/FEATURE_MILESTONES.md), with implemented
+interfaces and limits in the [feature guide](docs/FEATURES.md).
+The [next delivery plan](docs/NEXT_MILESTONES.md) orders upcoming feature slices
+alongside the remaining release-validation work.
 
 ## Build and run
 
@@ -59,11 +63,14 @@ abbr add gs 'git status'
 abbr add gc "git commit -m '{{cursor}}'"
 abbr add C '--color=always' --anywhere
 abbr list
+abbr save gs
 abbr erase C
 ```
 
-Builtin changes are session-local. Save persistent definitions in `config.toml`
-or use `abbr add` in `init.zsh`. Space or Enter expands a literal abbreviation;
+`abbr add`/`erase` are session-local. `abbr save NAME` persists an entry in
+`abbreviations.toml`; `abbr remove-saved NAME` removes a saved entry. Precedence is
+main config, saved definitions, then init/session changes.
+Space or Enter expands a literal abbreviation;
 Ctrl-Space inserts a space without expansion. Quotes, comments, heredoc bodies
 and pasted text suppress expansion. A cursor template stays editable on Enter.
 Expansion is undoable and expanded commands enter Zsh history.
@@ -78,14 +85,19 @@ Expansion is undoable and expanded commands enter Zsh history.
 | Backspace / Delete | Delete a grapheme |
 | Up / Down, Ctrl-P / Ctrl-N | Move through multiline input, then history |
 | Ctrl-R | Search history; repeat for older matches; Enter selects for editing |
+| Alt-X | Search and invoke editor actions; `rzsh-config bindings` lists effective keys |
+| Alt-I | Inspect input with Zsh's parser; edits clear the diagnostic |
 | Ctrl-U / Ctrl-K / Ctrl-W, Ctrl-Y | Kill before/after cursor or previous word; yank |
 | Ctrl-_ or Ctrl-Z / Alt-/ | Undo / redo in the editor |
 | Tab / Shift-Tab | Open or navigate completions; typing filters the menu |
 | Enter / Right in menu | Insert selected completion; press Enter again to execute |
-| Escape / Ctrl-G | Dismiss menu or history search |
+| Escape / Ctrl-G | Dismiss menu/history search or cancel pending completion |
 | Alt-Enter | Insert a newline; Enter also continues incomplete Zsh syntax |
 | Alt-E | Edit through `$VISUAL` or `$EDITOR` (default `vi`) |
 | Ctrl-L / Ctrl-C / Ctrl-D | Redraw / cancel / exit on an empty buffer |
+
+Inside history search, Alt-F toggles substring/fuzzy matching, Alt-D toggles the
+directory filter, and Alt-N/P scroll the preview. Escape restores the exact draft.
 
 Bracketed paste is inserted as one undoable edit and never automatically
 executed. CRLF and CR are normalized to newlines; pastes above 1 MiB are
@@ -101,6 +113,8 @@ long prompt headers and menu descriptions are clipped to the terminal width.
 Completion uses shell command/variable names, executable PATH entries, files,
 Git refs/remotes/paths, Cargo metadata, rustup lists, installed Homebrew formulae
 and SSH aliases/known hosts. A bounded 750 ms cache accelerates repeated requests.
+Use Alt-X → `complete-refresh` to bypass cached candidates for the current input
+(dismiss an open completion menu first). It has no default binding.
 It runs explicit provider commands in a separate
 worker with a one-second deadline. It never evaluates the command being edited.
 Providers are an initial subset, not the full Fish completion collection.
@@ -108,16 +122,27 @@ Providers are an initial subset, not the full Fish completion collection.
 ## Development and validation
 
 ```sh
+python3 -m venv target/test-venv
+target/test-venv/bin/python -m pip install -r tests/requirements.txt
 bash scripts/test.sh
+bash scripts/integration.sh             # integration only, using the existing build
+bash scripts/integration.sh scenario_test # screen and input/output scenarios
 python3 scripts/bench.py --samples 30   # after a release build
 python3 scripts/bench.py --samples 30 --history-count 10000
+python3 scripts/bench.py --samples 30 --history-count 10000 --buffer-bytes 65536 --directory-count 5000
 python3 scripts/asan.py                 # targeted macOS C bridge check
 ```
 
 The suite checks Rust formatting/lints/unit tests, the original native module,
 parse-only classification, PTY interaction, lifecycle failures and completion
-fixtures. APFS rejects non-UTF-8 filenames; that filesystem test is skipped on
-macOS, while Rust byte quoting and PTY byte preservation are tested.
+fixtures. The [integration harness](docs/INTEGRATION_TESTS.md) also checks rendered
+screen cells/cursors and exact command streams/status, and saves failure artifacts
+under `target/test-artifacts/`. APFS rejects non-UTF-8 filenames; that filesystem
+test is skipped on macOS, while Rust byte quoting and PTY byte preservation are tested.
+
+For actual Ghostty/Kitty windows, the [guided terminal runner](docs/REAL_TERMINALS.md)
+provides isolated fixtures, keyboard/paste/resize instructions, automatic result
+checks and explicit screenshot review. GUI acceptance remains separate from PTY tests.
 
 | Location | Responsibility |
 |---|---|

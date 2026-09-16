@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -24,8 +24,51 @@ pub struct Candidate {
     pub description: String,
     pub kind: String,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Preliminary,
+    Final,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    #[default]
+    Success,
+    NoMatches,
+    ToolUnavailable,
+    ProviderFailure,
+    InvalidData,
+    Timeout,
+    ProtocolMismatch,
+}
+impl Outcome {
+    pub fn cacheable(self) -> bool {
+        matches!(self, Self::Success | Self::NoMatches)
+    }
+    pub fn notice(self, has_candidates: bool) -> &'static str {
+        match self {
+            Self::Success => "",
+            Self::NoMatches if has_candidates => "No provider matches; local candidates available",
+            Self::NoMatches => "No completions; use complete-refresh to retry",
+            Self::ToolUnavailable => {
+                "Completion tool unavailable; check PATH, then complete-refresh"
+            }
+            Self::ProviderFailure => {
+                "Provider unavailable or failed; check context, then complete-refresh"
+            }
+            Self::InvalidData => "Invalid provider data; use complete-refresh to retry",
+            Self::Timeout => "provider timed out; use complete-refresh to retry",
+            Self::ProtocolMismatch => {
+                "Worker protocol mismatch; rebuild the matching module and worker"
+            }
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Response {
+    pub stage: Stage,
+    pub outcome: Outcome,
     pub version: u32,
     pub id: u64,
     pub candidates: Vec<Candidate>,

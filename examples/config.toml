@@ -4,6 +4,8 @@ ascii = false
 suggestions = true
 highlighting = true
 completions = true
+history_match = "substring" # substring or fuzzy; Alt-F toggles inside history
+history_directory = false # Alt-D toggles inside history
 
 [abbreviations.gs]
 expansion = "git status"
@@ -20,7 +22,9 @@ expansion = "ls -lah"
 # position = "anywhere"
 
 [keybindings]
-# Supported keys: ctrl-r, ctrl-f, ctrl-e, alt-f, alt-e, tab.
-# Actions: history-search, accept-suggestion, accept-word, external-editor,
-# complete, end-of-line. Omitted keys retain their built-in behavior.
+# Use rzsh-config bindings for action names and effective keys.
+# Default keys, Ctrl-letter and Alt-letter can be rebound in the editor.
+# Multi-key sequences are unsupported. Omitted keys retain their defaults.
 # ctrl-e = "end-of-line"
+# alt-o = "action-picker"
+# alt-i = "inspect-input"

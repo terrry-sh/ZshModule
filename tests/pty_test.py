@@ -1,49 +1,8 @@
 #!/usr/bin/env python3
 """Interactive integration checks using an isolated profile and controlling PTY."""
-import fcntl, os, pathlib, pty, re, select, signal, struct, subprocess, tempfile, termios, time, unittest
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-class Shell:
-    def __init__(self, root, args=(), env_override=None):
-        self.pid, self.fd = pty.fork()
-        if not self.pid:
-            env = dict(os.environ, TERM='xterm-256color', XDG_CONFIG_HOME=str(root/'config'), XDG_STATE_HOME=str(root/'state'))
-            env.pop('RZSH_CONFIG_DIR', None); env.pop('RZSH_STATE_DIR', None); env.pop('RZSH_WORKER', None)
-            env.update(env_override or {})
-            os.execve(str(ROOT/'target/bin/rzsh'), ['rzsh',*args,'-i'],env)
-        self.output=b''; self.unread=b''
-        try: self.until('❯ '.encode())
-        except BaseException: self.close(); raise
-    def send(self,data): os.write(self.fd,data)
-    def until(self,needle,timeout=5):
-        result=self.unread; self.unread=b''; end=time.monotonic()+timeout
-        while time.monotonic()<end:
-            positions=[]; clean=bytearray(); cursor=0
-            for match in re.finditer(rb'\x1b\[[0-?]*[ -/]*[@-~]',result):
-                clean.extend(result[cursor:match.start()]); positions.extend(range(cursor,match.start())); cursor=match.end()
-            clean.extend(result[cursor:]); positions.extend(range(cursor,len(result)))
-            found=bytes(clean).find(needle)
-            if found>=0:
-                raw_end=positions[found+len(needle)-1]+1
-                self.unread=result[raw_end:]; self.output+=result[:raw_end]
-                return result[:raw_end]
-            if select.select([self.fd],[],[],0.05)[0]:
-                try: chunk=os.read(self.fd,65536)
-                except OSError: break
-                if not chunk: break
-                result+=chunk
-        self.output+=result
-        raise AssertionError(f'missing {needle!r}: {result!r}')
-    def command(self,text,marker):
-        if marker == '❯ '.encode():
-            text += '; print RZSH_TEST_DONE'
-            marker = b'\r\nRZSH_TEST_DONE\r\n'
-        self.send(text.encode()+b'\r'); result=self.until(marker); self.until('❯ '.encode()); return result
-    def close(self):
-        os.close(self.fd)
-        try: os.kill(self.pid,signal.SIGKILL)
-        except ProcessLookupError: pass
-        try: os.waitpid(self.pid,0)
-        except ChildProcessError: pass
+import fcntl, os, pathlib, signal, struct, tempfile, termios, time, unittest
+from support.legacy import ROOT, Shell
+
 class Interactive(unittest.TestCase):
     def setUp(self): self.temp=tempfile.TemporaryDirectory(); self.shell=Shell(pathlib.Path(self.temp.name))
     def tearDown(self): self.shell.close(); self.temp.cleanup()
@@ -53,10 +12,6 @@ class Interactive(unittest.TestCase):
         self.shell.until(b'... ')
         self.shell.send(b'print -- X$n; done\r')
         self.shell.until(b'Xa\r\nXb\r\n')
-    def test_interrupt(self):
-        self.shell.send(b'never-execute\x03')
-        self.shell.until(b'^C\r\n')
-        self.shell.command('print alive', b'\r\nalive\r\n')
     def test_large_buffer_word_motion_highlighting_and_undo(self):
         # Many tokens exercise highlighting; a 64 KiB word exercises motion.
         text = b': ' + b'item ' * 4096 + b'x' * 65536
@@ -88,6 +43,9 @@ class Interactive(unittest.TestCase):
         time.sleep(.1); self.shell.send(b'y')
         self.shell.until(b'ANSWER:y\r\n')
         self.shell.command('read -t 0.05 answer; print TIMEOUT:$?', b'\r\nTIMEOUT:1\r\n')
+        # Readiness checks must leave the byte after Enter for the running command.
+        self.shell.send(b'read -k 1 answer; print TYPEAHEAD:$answer\rQ')
+        self.shell.until(b'\r\nTYPEAHEAD:Q\r\n')
     def test_reentrant_trap_key_read(self):
         self.shell.command("trap 'read -k 1 answer; print TRAP_KEY:$answer' USR1", '❯ '.encode())
         self.shell.send(b'print AFTER_TRAP_READ'); self.shell.until(b'AFTER_TRAP_READ')

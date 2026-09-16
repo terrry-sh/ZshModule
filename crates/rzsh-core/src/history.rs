@@ -13,7 +13,7 @@ struct Entry {
     signature: u64,
     cwd: Vec<u8>,
 }
-fn signature(bytes: &[u8]) -> u64 {
+pub(crate) fn signature(bytes: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();
     bytes.hash(&mut h);
     h.finish()
@@ -32,13 +32,18 @@ fn entries(path: &std::path::Path) -> Vec<Entry> {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 pub fn rank(history: &mut [Vec<u8>], cwd: &[u8]) {
-    let Some(dir) = state() else { return };
-    let matching: std::collections::HashSet<_> = entries(&dir.join("history-context.json"))
+    let matching = affinity(cwd);
+    history.sort_by_cached_key(|line| !matching.contains(&signature(line)));
+}
+pub(crate) fn affinity(cwd: &[u8]) -> std::collections::HashSet<u64> {
+    let Some(dir) = state() else {
+        return Default::default();
+    };
+    entries(&dir.join("history-context.json"))
         .into_iter()
         .filter(|e| e.cwd == cwd)
         .map(|e| e.signature)
-        .collect();
-    history.sort_by_cached_key(|line| !matching.contains(&signature(line)));
+        .collect()
 }
 pub fn record(line: &[u8], cwd: &[u8]) {
     if line.is_empty() || line.first() == Some(&b' ') {

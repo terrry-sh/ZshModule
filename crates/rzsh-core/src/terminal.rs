@@ -21,6 +21,8 @@ pub enum Key {
     Delete,
     Tab,
     BackTab,
+    // Semantic action only; no terminal byte sequence decodes to this key.
+    CompleteRefresh,
     Enter,
     Escape,
     Eof,
@@ -86,6 +88,18 @@ impl Terminal {
                 },
             )
         }
+    }
+    /// Inspect readiness without taking bytes that may belong to the next command.
+    pub fn input_waiting(&self) -> bool {
+        if !self.pending.is_empty() {
+            return true;
+        }
+        let mut fd = libc::pollfd {
+            fd: self.fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        unsafe { libc::poll(&mut fd, 1, 0) > 0 && fd.revents & libc::POLLIN != 0 }
     }
     fn byte(&mut self, ms: i32) -> io::Result<Option<u8>> {
         if let Some(b) = self.pending.pop_front() {
@@ -305,6 +319,7 @@ pub struct Frame<'a> {
     pub menu: &'a [String],
     pub highlight: bool,
     pub light: bool,
+    pub diagnostic: Option<&'a std::ops::Range<usize>>,
 }
 struct Layout {
     lines: Vec<String>,
@@ -428,6 +443,14 @@ impl Frame<'_> {
                     (4 | 5, _) => muted,
                     _ => "",
                 });
+            let color = if self
+                .diagnostic
+                .is_some_and(|range| range.contains(&pair[0]))
+            {
+                "\x1b[4;31m"
+            } else {
+                color
+            };
             append(&mut lines, &mut column, width, &shown, color);
         }
         if self.cursor == self.bytes.len() {
@@ -494,6 +517,7 @@ mod tests {
     use super::*;
     fn frame(bytes: &[u8], cursor: usize) -> Frame<'_> {
         Frame {
+            diagnostic: None,
             header: "",
             marker: "> ",
             bytes,

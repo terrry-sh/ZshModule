@@ -68,13 +68,24 @@ pub fn get(key: &[u8], id: u64) -> Option<Response> {
         })
 }
 pub fn put(key: Vec<u8>, response: &Response) {
-    if response.error.is_none() && !key.is_empty() {
+    if response.stage == protocol::Stage::Final
+        && response.outcome.cacheable()
+        && response.error.is_none()
+        && !key.is_empty()
+    {
         CACHE.with(|cache| {
             cache
                 .borrow_mut()
                 .put(key, response.clone(), Instant::now())
         });
     }
+}
+pub fn invalidate(key: &[u8]) {
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.entries.retain(|entry| entry.key != key);
+        cache.bytes = cache.entries.iter().map(|entry| entry.size).sum();
+    });
 }
 #[cfg(test)]
 mod tests {
@@ -84,7 +95,9 @@ mod tests {
         let mut c = Cache::default();
         let now = Instant::now();
         let response = Response {
-            version: 1,
+            version: protocol::VERSION,
+            stage: protocol::Stage::Final,
+            outcome: protocol::Outcome::Success,
             id: 7,
             candidates: vec![],
             text: String::new(),

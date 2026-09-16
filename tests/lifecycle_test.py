@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from pty_test import ROOT, Shell
+from support.legacy import ROOT, Shell
 
 
 class Lifecycle(unittest.TestCase):
@@ -97,6 +97,60 @@ class Lifecycle(unittest.TestCase):
         finally:
             shell.close()
 
+    def test_ctrl_g_cancels_pending_completion(self):
+        log = self.root/'completed'
+        code = '''import json,struct,sys,time,pathlib
+while True:
+    header=sys.stdin.buffer.read(4)
+    if len(header)!=4: break
+    request=json.loads(sys.stdin.buffer.read(struct.unpack('>I',header)[0]))
+    if request['kind']=='complete':
+        time.sleep(.4)
+        pathlib.Path(LOG).touch()
+    response=dict(stage="final",outcome="success",version=2,id=request['id'],candidates=[],text='',error=None)
+    data=json.dumps(response).encode()
+    sys.stdout.buffer.write(struct.pack('>I',len(data))+data);sys.stdout.buffer.flush()
+'''.replace('LOG', repr(str(log)))
+        shell = self.worker_shell(code)
+        try:
+            shell.send(b'git sw\t'); shell.until(b'Completing')
+            shell.send(b'\x07'); time.sleep(.5)
+            self.assertFalse(log.exists(), 'cancelled provider continued running')
+            shell.send(b'\x03'); shell.until(b'^C\r\n'); shell.until('❯ '.encode())
+            shell.command('print CANCEL_RECOVERED', b'\r\nCANCEL_RECOVERED\r\n')
+        finally:
+            shell.close()
+
+    def test_fragmented_reply_and_recovery_from_invalid_response(self):
+        attempted = self.root/'attempted'
+        code = '''import json,struct,sys,time,pathlib
+while True:
+    header=sys.stdin.buffer.read(4)
+    if len(header)!=4: break
+    request=json.loads(sys.stdin.buffer.read(struct.unpack('>I',header)[0]))
+    candidates=[]
+    response_id=request['id']
+    if request['kind']=='complete':
+        if not pathlib.Path(LOG).exists():
+            pathlib.Path(LOG).touch()
+            response_id+=100
+        else:
+            candidates=[dict(start=0,end=request['cursor'],insert=list(b'recovered'),label='RECOVERED_CANDIDATE',description='fragmented reply',kind='command')]
+    response=dict(stage="final",outcome="success",version=2,id=response_id,candidates=candidates,text='',error=None)
+    data=json.dumps(response).encode()
+    frame=struct.pack('>I',len(data))+data
+    for part in (frame[:2],frame[2:4],frame[4:20],frame[20:]):
+        time.sleep(.02)
+        sys.stdout.buffer.write(part);sys.stdout.buffer.flush()
+'''.replace('LOG', repr(str(attempted)))
+        shell = self.worker_shell(code)
+        try:
+            shell.send(b'rec\t'); shell.until(b'Invalid provider data')
+            shell.send(b'\t'); shell.until(b'RECOVERED_CANDIDATE')
+            shell.send(b'\r'); shell.until(b'recovered ')
+        finally:
+            shell.close()
+
     def test_cancel_and_stale_worker_id(self):
         code = '''import json,struct,sys,time
 while True:
@@ -105,7 +159,7 @@ while True:
     size=struct.unpack('>I',header)[0]
     request=json.loads(sys.stdin.buffer.read(size))
     time.sleep(.2)
-    response=dict(version=1,id=request['id']+100,candidates=[],text='STALE_RESPONSE',error=None)
+    response=dict(stage="final",outcome="success",version=2,id=request['id']+100,candidates=[],text='STALE_RESPONSE',error=None)
     data=json.dumps(response).encode()
     sys.stdout.buffer.write(struct.pack('>I',len(data))+data);sys.stdout.buffer.flush()
 '''
@@ -131,7 +185,7 @@ while True:
     if request['kind']=='complete':
         with open(LOG, 'a') as stream: stream.write('complete\\n')
         candidates=[dict(start=0,end=request['cursor'],insert=list(b'cached-command'),label='CACHE_CANDIDATE',description='cached fixture',kind='command')]
-    response=dict(version=1,id=request['id'],candidates=candidates,text='',error=None)
+    response=dict(stage="final",outcome="success",version=2,id=request['id'],candidates=candidates,text='',error=None)
     data=json.dumps(response).encode()
     sys.stdout.buffer.write(struct.pack('>I',len(data))+data);sys.stdout.buffer.flush()
 '''.replace('LOG', repr(str(log)))

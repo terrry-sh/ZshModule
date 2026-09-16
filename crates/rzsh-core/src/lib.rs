@@ -1,11 +1,15 @@
+pub mod actions;
 pub mod buffer;
 mod cache;
 pub mod completion;
+mod completion_context;
 pub mod config;
 pub mod diagnostics;
 pub mod editor;
 pub mod history;
+mod history_picker;
 pub mod protocol;
+mod ssh_config;
 pub mod syntax;
 pub mod terminal;
 pub mod worker;

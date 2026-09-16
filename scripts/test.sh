@@ -7,5 +7,4 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 bash scripts/build.sh
-"$root/target/zsh-dev" -f tests/module.zsh "$root/target/modules"
-python3 -m unittest discover -s tests -p '*_test.py' -v
+bash scripts/integration.sh

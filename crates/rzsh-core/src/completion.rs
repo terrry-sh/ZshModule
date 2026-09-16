@@ -1,6 +1,7 @@
 //! Native providers. No Fish scripts or input command lines are evaluated.
 use crate::{
-    protocol::{Candidate, Request, Response},
+    completion_context::{Context, Value, context},
+    protocol::{self, Candidate, Outcome, Request, Response, Stage},
     syntax,
     terminal::visible,
 };
@@ -15,15 +16,19 @@ use std::{
 fn path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsString::from_vec(bytes.to_vec()))
 }
-fn capture(command: &mut Command) -> Vec<u8> {
-    let Ok(mut child) = command
+fn capture(command: &mut Command) -> Result<Vec<u8>, Outcome> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-    else {
-        return vec![];
-    };
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Outcome::ToolUnavailable
+            } else {
+                Outcome::ProviderFailure
+            }
+        })?;
     let mut bytes = vec![];
     let result = child
         .stdout
@@ -34,12 +39,36 @@ fn capture(command: &mut Command) -> Vec<u8> {
     if result.is_err() || bytes.len() >= crate::protocol::MAX_FRAME {
         let _ = child.kill();
         let _ = child.wait();
-        return vec![];
+        return Err(Outcome::InvalidData);
     }
     if child.wait().is_ok_and(|s| s.success()) {
-        bytes
+        Ok(bytes)
     } else {
-        vec![]
+        Err(Outcome::ProviderFailure)
+    }
+}
+
+// Preserve the first failure when a provider uses multiple bounded commands.
+#[derive(Default)]
+struct Discovery {
+    outcome: Outcome,
+    attempted: bool,
+}
+impl Discovery {
+    fn capture(&mut self, command: &mut Command) -> Vec<u8> {
+        self.attempted = true;
+        match capture(command) {
+            Ok(bytes) => bytes,
+            Err(outcome) => {
+                if self.outcome == Outcome::Success {
+                    self.outcome = outcome;
+                }
+                vec![]
+            }
+        }
+    }
+    fn output(&mut self, cwd: &Path, program: &str, args: &[&str]) -> Vec<u8> {
+        self.capture(Command::new(program).args(args).current_dir(cwd))
     }
 }
 fn output(cwd: &Path, program: &str, args: &[&str]) -> Vec<u8> {
@@ -50,6 +79,7 @@ fn output(cwd: &Path, program: &str, args: &[&str]) -> Vec<u8> {
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0"),
     )
+    .unwrap_or_default()
 }
 fn lines(bytes: &[u8]) -> Vec<Vec<u8>> {
     bytes
@@ -95,61 +125,140 @@ pub fn git_prompt(cwd: &Path) -> String {
         )
     }
 }
-struct Context {
-    start: usize,
-    end: usize,
-    prefix: Vec<u8>,
-    command: bool,
-    words: Vec<Vec<u8>>,
-    unsafe_context: bool,
+fn git_globals(c: &Context) -> Vec<OsString> {
+    c.values
+        .iter()
+        .filter(|(name, _)| matches!(name.as_slice(), b"-C" | b"--git-dir" | b"--work-tree"))
+        .flat_map(|(name, value)| {
+            [
+                OsString::from_vec(name.clone()),
+                OsString::from_vec(value.clone()),
+            ]
+        })
+        .collect()
 }
-fn context(r: &Request) -> Context {
-    let cursor = r.cursor.min(r.line.len());
-    let ts = syntax::tokens(&r.line[..cursor]);
-    let last = ts.last();
-    let active = last.filter(|t| t.end == cursor && t.kind < 3);
-    let start = active.map_or(cursor, |t| t.start);
-    let prefix = active.map_or(vec![], |t| t.value.clone());
-    let command = active.map_or(last.is_none_or(|t| t.kind == 3), |t| t.command);
-    let first = ts.iter().rposition(|t| t.command).unwrap_or(0);
-    let words = ts[first..]
+
+fn cargo_values(
+    c: &Context,
+    cwd: &Path,
+    discovery: &mut Discovery,
+) -> Vec<(Vec<u8>, String, &'static str)> {
+    let mut command = Command::new("cargo");
+    command
+        .args([
+            "metadata",
+            "--no-deps",
+            "--offline",
+            "--format-version",
+            "1",
+        ])
+        .current_dir(cwd);
+    if let Some((_, manifest)) = c
+        .values
         .iter()
-        .filter(|t| t.kind < 3 && t.start < start)
-        .map(|t| t.value.clone())
-        .collect();
-    let unsafe_context = ts
-        .iter()
-        .any(|t| t.kind == 4 && t.start <= cursor && cursor <= t.end)
-        || ts
-            .iter()
-            .any(|t| t.kind == 5 && t.start <= cursor && cursor <= t.end)
-        || active.is_some_and(|t| t.dynamic && !t.value.starts_with(b"$"));
-    let end = syntax::tokens(&r.line)
-        .into_iter()
-        .find(|t| t.start == start)
-        .map_or(cursor, |t| t.end);
-    Context {
-        start,
-        end,
-        prefix,
-        command,
-        words,
-        unsafe_context,
+        .rev()
+        .find(|(name, _)| name == b"--manifest-path")
+    {
+        command
+            .arg("--manifest-path")
+            .arg(OsString::from_vec(manifest.clone()));
     }
+    let bytes = discovery.capture(&mut command);
+    if discovery.outcome != Outcome::Success {
+        return vec![];
+    }
+    let Ok(data) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        discovery.outcome = Outcome::InvalidData;
+        return vec![];
+    };
+    let Some(packages) = data["packages"].as_array() else {
+        discovery.outcome = Outcome::InvalidData;
+        return vec![];
+    };
+    if packages.iter().any(|p| {
+        p["name"].as_str().is_none()
+            || (c.value == Some(Value::Binary) && p["targets"].as_array().is_none())
+            || (c.value == Some(Value::Features) && p["features"].as_object().is_none())
+    }) {
+        discovery.outcome = Outcome::InvalidData;
+        return vec![];
+    }
+    let selected: Vec<_> = c
+        .values
+        .iter()
+        .filter(|(name, _)| matches!(name.as_slice(), b"-p" | b"--package"))
+        .map(|(_, name)| name.as_slice())
+        .collect();
+    let members = data["workspace_members"].as_array();
+    let mut entries = vec![];
+    for package in packages {
+        let Some(name) = package["name"].as_str() else {
+            continue;
+        };
+        if members.is_some_and(|ids| !ids.contains(&package["id"])) {
+            continue;
+        }
+        if c.value != Some(Value::Package)
+            && !selected.is_empty()
+            && !selected.contains(&name.as_bytes())
+        {
+            continue;
+        }
+        match c.value {
+            Some(Value::Package) => entries.push((
+                name.as_bytes().to_vec(),
+                "workspace package".into(),
+                "value",
+            )),
+            Some(Value::Binary) => {
+                for target in package["targets"].as_array().into_iter().flatten() {
+                    if target["kind"]
+                        .as_array()
+                        .is_some_and(|k| k.iter().any(|v| v == "bin"))
+                        && let Some(binary) = target["name"].as_str()
+                    {
+                        entries.push((
+                            binary.as_bytes().to_vec(),
+                            format!("binary · {name}"),
+                            "value",
+                        ));
+                    }
+                }
+            }
+            Some(Value::Features) => {
+                for feature in package["features"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|m| m.keys())
+                {
+                    entries.push((
+                        feature.as_bytes().to_vec(),
+                        format!("feature · {name}"),
+                        "value",
+                    ));
+                    if c.prefix.contains(&b'/') {
+                        entries.push((
+                            format!("{name}/{feature}").into_bytes(),
+                            format!("workspace feature · {name}"),
+                            "value",
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    entries
 }
-pub fn complete(r: &Request) -> Vec<Candidate> {
-    let c = context(r);
+type Entry = (Vec<u8>, String, &'static str);
+
+fn local_candidates(r: &Request, c: &Context) -> Vec<Candidate> {
     if c.unsafe_context {
         return vec![];
     }
     let cwd = path(&r.cwd);
-    let mut entries: Vec<(Vec<u8>, String, &str)> = vec![];
-    let mut add = |values: &[(&str, &str)], kind| {
-        for (name, desc) in values {
-            entries.push((name.as_bytes().to_vec(), (*desc).into(), kind))
-        }
-    };
-    if c.command {
+    let mut entries: Vec<Entry> = vec![];
+    if c.command && !c.prefix.starts_with(b"$") {
         for name in &r.commands {
             entries.push((name.clone(), "shell command".into(), "command"));
         }
@@ -175,7 +284,104 @@ pub fn complete(r: &Request) -> Vec<Candidate> {
                 }
             }
         }
-    } else {
+    }
+    if c.prefix.starts_with(b"$") {
+        for name in &r.variables {
+            let mut n = vec![b'$'];
+            n.extend(name);
+            entries.push((n, "shell variable".into(), "variable"));
+        }
+    } else if c.value.is_none() || matches!(c.value, Some(Value::File | Value::Directory)) {
+        let expanded = if c.prefix.starts_with(b"~/") {
+            let mut p = r.home.clone();
+            p.extend_from_slice(&c.prefix[1..]);
+            p
+        } else {
+            c.prefix.clone()
+        };
+        let split = expanded
+            .iter()
+            .rposition(|&b| b == b'/')
+            .map_or(0, |i| i + 1);
+        let directory = if split == 0 {
+            cwd.clone()
+        } else {
+            cwd.join(path(&expanded[..split]))
+        };
+        let typed_split = c
+            .prefix
+            .iter()
+            .rposition(|&b| b == b'/')
+            .map_or(0, |i| i + 1);
+        if let Ok(items) = std::fs::read_dir(directory) {
+            for item in items.flatten() {
+                let name = item.file_name();
+                let n = name.as_bytes();
+                if n.starts_with(b".") && !expanded[split..].starts_with(b".") {
+                    continue;
+                }
+                let dir = item.file_type().is_ok_and(|t| t.is_dir()) || item.path().is_dir();
+                if (c.value == Some(Value::Directory)
+                    || c.words.first().is_some_and(|w| w == b"cd"))
+                    && !dir
+                {
+                    continue;
+                }
+                let mut insertion = c.prefix[..typed_split].to_vec();
+                insertion.extend_from_slice(n);
+                if dir {
+                    insertion.push(b'/')
+                }
+                entries.push((
+                    insertion,
+                    if dir { "directory" } else { "file" }.into(),
+                    if dir { "directory" } else { "file" },
+                ));
+            }
+        }
+    }
+    candidates(r, c, entries)
+}
+
+fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> Vec<Candidate> {
+    if c.unsafe_context || c.prefix.starts_with(b"$") {
+        return vec![];
+    }
+    let cwd = path(&r.cwd);
+    let mut entries: Vec<Entry> = vec![];
+    let mut add = |values: &[(&str, &str)], kind| {
+        for (name, desc) in values {
+            entries.push((name.as_bytes().to_vec(), (*desc).into(), kind))
+        }
+    };
+    if let Some(value) = c.value {
+        match value {
+            Value::Package | Value::Binary | Value::Features => {
+                entries.extend(cargo_values(c, &cwd, discovery))
+            }
+            Value::Ref => {
+                for item in lines(
+                    &discovery.capture(
+                        Command::new("git")
+                            .args(git_globals(c))
+                            .args([
+                                "for-each-ref",
+                                "--format=%(refname:short)",
+                                "refs/heads",
+                                "refs/remotes",
+                                "refs/tags",
+                            ])
+                            .current_dir(&cwd)
+                            .env("GIT_OPTIONAL_LOCKS", "0"),
+                    ),
+                ) {
+                    entries.push((item, "Git reference".into(), "value"));
+                }
+            }
+            Value::Host => entries.extend(crate::ssh_config::hosts(&path(&r.home))),
+            _ => {}
+        }
+    } else if !c.command {
         let command = c
             .words
             .first()
@@ -208,29 +414,22 @@ pub fn complete(r: &Request) -> Vec<Candidate> {
                     ],
                     "option",
                 );
-                let mut globals: Vec<OsString> = vec![];
-                let mut pos = 1;
-                while pos < c.words.len() {
-                    let word = &c.words[pos];
-                    if [b"-C".as_slice(), b"--git-dir", b"--work-tree", b"-c"]
-                        .contains(&word.as_slice())
-                        && pos + 1 < c.words.len()
-                    {
-                        globals.push(OsString::from_vec(word.clone()));
-                        globals.push(OsString::from_vec(c.words[pos + 1].clone()));
-                        pos += 2;
-                    } else {
-                        break;
-                    }
-                }
+                let globals = git_globals(c);
                 let sub = c
-                    .words
-                    .get(pos)
+                    .positionals
+                    .first()
                     .map_or("", |w| std::str::from_utf8(w).unwrap_or(""));
                 if !sub.is_empty() {
                     entries.retain(|(_, _, kind)| *kind != "option");
                 }
                 let args = match sub {
+                    _ if c.options_ended => vec![
+                        "ls-files",
+                        "-z",
+                        "--cached",
+                        "--others",
+                        "--exclude-standard",
+                    ],
                     "switch" | "checkout" | "merge" | "rebase" | "branch" | "log" | "diff" => vec![
                         "for-each-ref",
                         "--format=%(refname:short)",
@@ -238,6 +437,9 @@ pub fn complete(r: &Request) -> Vec<Candidate> {
                         "refs/remotes",
                         "refs/tags",
                     ],
+                    "push" | "pull" | "fetch" if c.positionals.len() > 1 => {
+                        vec!["for-each-ref", "--format=%(refname:short)", "refs/heads"]
+                    }
                     "push" | "pull" | "fetch" | "remote" => vec!["remote"],
                     "add" | "restore" => vec![
                         "ls-files",
@@ -249,7 +451,7 @@ pub fn complete(r: &Request) -> Vec<Candidate> {
                     _ => vec![],
                 };
                 if !args.is_empty() {
-                    let data = capture(
+                    let data = discovery.capture(
                         Command::new("git")
                             .args(&globals)
                             .args(&args)
@@ -308,53 +510,6 @@ pub fn complete(r: &Request) -> Vec<Candidate> {
                 if c.words.len() > 1 {
                     entries.retain(|(n, _, _)| n.starts_with(b"-"));
                 }
-                let prev = c.words.last().map(Vec::as_slice).unwrap_or(b"");
-                if [b"--package".as_slice(), b"-p", b"--bin", b"--features"].contains(&prev) {
-                    let metadata = output(
-                        &cwd,
-                        "cargo",
-                        &[
-                            "metadata",
-                            "--no-deps",
-                            "--offline",
-                            "--format-version",
-                            "1",
-                        ],
-                    );
-                    if let Ok(data) = serde_json::from_slice::<serde_json::Value>(&metadata) {
-                        entries.clear();
-                        for package in data["packages"].as_array().into_iter().flatten() {
-                            let mut values = vec![];
-                            if prev == b"--features" {
-                                values.extend(
-                                    package["features"]
-                                        .as_object()
-                                        .into_iter()
-                                        .flat_map(|m| m.keys())
-                                        .cloned(),
-                                )
-                            } else if prev == b"--bin" {
-                                values.extend(
-                                    package["targets"]
-                                        .as_array()
-                                        .into_iter()
-                                        .flatten()
-                                        .filter(|t| {
-                                            t["kind"]
-                                                .as_array()
-                                                .is_some_and(|k| k.iter().any(|v| v == "bin"))
-                                        })
-                                        .filter_map(|t| t["name"].as_str().map(String::from)),
-                                )
-                            } else if let Some(name) = package["name"].as_str() {
-                                values.push(name.into())
-                            }
-                            for v in values {
-                                entries.push((v.into_bytes(), "Cargo metadata".into(), "value"));
-                            }
-                        }
-                    }
-                }
             }
             "rustup" => {
                 add(
@@ -385,7 +540,7 @@ pub fn complete(r: &Request) -> Vec<Candidate> {
                     } else {
                         vec!["toolchain", "list"]
                     };
-                    for item in lines(&output(&cwd, "rustup", &args)) {
+                    for item in lines(&discovery.output(&cwd, "rustup", &args)) {
                         let name = item.split(|&b| b == b' ').next().unwrap_or(&item);
                         entries.push((name.to_vec(), "rustup item".into(), "value"));
                     }
@@ -411,8 +566,18 @@ pub fn complete(r: &Request) -> Vec<Candidate> {
                 );
                 if c.words.len() > 1 {
                     entries.retain(|(n, _, _)| n.starts_with(b"-"));
-                    for item in lines(&output(&cwd, "brew", &["list", "--formula", "-1"])) {
-                        entries.push((item, "installed formula".into(), "value"));
+                    for (flag, description) in [
+                        ("--formula", "installed formula"),
+                        ("--cask", "installed cask"),
+                    ] {
+                        if (flag == "--formula" && c.words.iter().any(|w| w == b"--cask"))
+                            || (flag == "--cask" && c.words.iter().any(|w| w == b"--formula"))
+                        {
+                            continue;
+                        }
+                        for item in lines(&discovery.output(&cwd, "brew", &["list", flag, "-1"])) {
+                            entries.push((item, description.into(), "value"));
+                        }
                     }
                 }
             }
@@ -431,95 +596,25 @@ pub fn complete(r: &Request) -> Vec<Candidate> {
                     ],
                     "option",
                 );
-                let home = path(&r.home);
-                if let Ok(text) = std::fs::read_to_string(home.join(".ssh/config")) {
-                    for line in text.lines() {
-                        let mut words = line.split_whitespace();
-                        if words.next().is_some_and(|w| w.eq_ignore_ascii_case("host")) {
-                            for host in words.filter(|s| !s.contains(['*', '?', '!'])) {
-                                entries.push((
-                                    host.as_bytes().to_vec(),
-                                    "SSH host alias".into(),
-                                    "host",
-                                ));
-                            }
-                        }
-                    }
-                }
-                if let Ok(text) = std::fs::read_to_string(home.join(".ssh/known_hosts")) {
-                    for line in text.lines() {
-                        if let Some(hosts) = line
-                            .split_whitespace()
-                            .next()
-                            .filter(|s| !s.starts_with(['|', '#', '@']))
-                        {
-                            for host in hosts.split(',') {
-                                entries.push((
-                                    host.as_bytes().to_vec(),
-                                    "known host".into(),
-                                    "host",
-                                ));
-                            }
-                        }
-                    }
+                if c.positionals.is_empty() {
+                    entries.extend(crate::ssh_config::hosts(&path(&r.home)));
+                } else {
+                    entries.clear();
                 }
             }
             _ => {}
         }
     }
-    if c.prefix.starts_with(b"$") {
-        entries.clear();
-        for name in &r.variables {
-            let mut n = vec![b'$'];
-            n.extend(name);
-            entries.push((n, "shell variable".into(), "variable"));
-        }
-    } else {
-        let expanded = if c.prefix.starts_with(b"~/") {
-            let mut p = r.home.clone();
-            p.extend_from_slice(&c.prefix[1..]);
-            p
-        } else {
-            c.prefix.clone()
-        };
-        let split = expanded
-            .iter()
-            .rposition(|&b| b == b'/')
-            .map_or(0, |i| i + 1);
-        let directory = if split == 0 {
-            cwd.clone()
-        } else {
-            cwd.join(path(&expanded[..split]))
-        };
-        let typed_split = c
-            .prefix
-            .iter()
-            .rposition(|&b| b == b'/')
-            .map_or(0, |i| i + 1);
-        if let Ok(items) = std::fs::read_dir(directory) {
-            for item in items.flatten() {
-                let name = item.file_name();
-                let n = name.as_bytes();
-                if n.starts_with(b".") && !expanded[split..].starts_with(b".") {
-                    continue;
-                }
-                let dir = item.file_type().is_ok_and(|t| t.is_dir()) || item.path().is_dir();
-                if c.words.first().is_some_and(|w| w == b"cd") && !dir {
-                    continue;
-                }
-                let mut insertion = c.prefix[..typed_split].to_vec();
-                insertion.extend_from_slice(n);
-                if dir {
-                    insertion.push(b'/')
-                }
-                entries.push((
-                    insertion,
-                    if dir { "directory" } else { "file" }.into(),
-                    if dir { "directory" } else { "file" },
-                ));
-            }
+    if c.options_ended {
+        entries.retain(|(_, _, kind)| *kind != "option");
+        if c.words.first().is_some_and(|w| w == b"cargo") {
+            entries.clear();
         }
     }
+    candidates(r, c, entries)
+}
+
+fn candidates(r: &Request, c: &Context, entries: Vec<Entry>) -> Vec<Candidate> {
     let needle = String::from_utf8_lossy(&c.prefix).to_lowercase();
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
@@ -532,12 +627,18 @@ pub fn complete(r: &Request) -> Vec<Candidate> {
             continue;
         }
         let label = visible(&name);
-        let insert = if kind == "variable" {
-            name.clone()
-        } else if name.starts_with(b"~/") {
-            [b"~/".as_slice(), syntax::quote(&name[2..]).as_slice()].concat()
+        let value = if !c.head.is_empty() && name.starts_with(b"~/") {
+            [&r.home[..], &name[1..]].concat()
         } else {
-            syntax::quote(&name)
+            name.clone()
+        };
+        let word = [&c.head[..], &value[..], &c.tail[..]].concat();
+        let insert = if kind == "variable" {
+            [&c.head[..], &name[..], &c.tail[..]].concat()
+        } else if word.starts_with(b"~/") {
+            [b"~/".as_slice(), syntax::quote(&word[2..]).as_slice()].concat()
+        } else {
+            syntax::quote(&word)
         };
         result.push(Candidate {
             start: c.start,
@@ -552,24 +653,49 @@ pub fn complete(r: &Request) -> Vec<Candidate> {
     result.truncate(500);
     result
 }
-pub fn handle(r: Request) -> Response {
+// Flush exactly one preliminary frame before command-specific discovery. All
+// filesystem and subprocess work remains inside the killable worker group.
+pub fn handle(r: Request, output: &mut impl std::io::Write) -> std::io::Result<()> {
     let mut response = Response {
-        version: 1,
+        stage: Stage::Final,
+        outcome: Outcome::Success,
+        version: protocol::VERSION,
         id: r.id,
         candidates: vec![],
         text: String::new(),
         error: None,
     };
-    if r.version != 1 {
-        response.error = Some("protocol mismatch".into())
+    if r.version != protocol::VERSION {
+        response.outcome = Outcome::ProtocolMismatch;
     } else if r.kind == "git" {
-        response.text = git_prompt(&path(&r.cwd))
+        response.text = git_prompt(&path(&r.cwd));
     } else if r.kind == "complete" {
-        response.candidates = complete(&r)
+        let c = context(&r);
+        response.candidates = local_candidates(&r, &c);
+        response.stage = Stage::Preliminary;
+        protocol::write(output, &response)?;
+        let mut discovery = Discovery::default();
+        let mut providers = provider_candidates(&r, &c, &mut discovery);
+        response.outcome = discovery.outcome;
+        if response.outcome == Outcome::Success
+            && providers.is_empty()
+            && (discovery.attempted || response.candidates.is_empty())
+        {
+            response.outcome = Outcome::NoMatches;
+        }
+        // Provider labels win duplicate insertions, as before protocol 2.
+        providers.append(&mut response.candidates);
+        let mut seen = BTreeSet::new();
+        providers.retain(|c| seen.insert(c.insert.clone()));
+        providers.sort_by(|a, b| a.label.cmp(&b.label));
+        providers.truncate(500);
+        response.candidates = providers;
+        response.stage = Stage::Final;
     } else {
-        response.error = Some("unknown request".into())
+        response.outcome = Outcome::InvalidData;
+        response.error = Some("Unknown worker request".into());
     }
-    response
+    protocol::write(output, &response)
 }
 #[cfg(test)]
 mod tests {
@@ -582,7 +708,7 @@ mod tests {
     #[test]
     fn context_after_pipe() {
         let r = Request {
-            version: 1,
+            version: protocol::VERSION,
             id: 1,
             kind: "complete".into(),
             cwd: b"/".to_vec(),

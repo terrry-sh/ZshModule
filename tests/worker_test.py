@@ -2,12 +2,19 @@
 import json, os, pathlib, struct, subprocess, tempfile, unittest
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 WORKER=ROOT/'target'/json.loads((ROOT/'target/build-info.json').read_text())['profile']/'rzsh-worker'
-def request(cwd,line,kind='complete',home=None,env=None):
-    obj=dict(version=1,id=7,kind=kind,cwd=list(os.fsencode(cwd)),line=list(line),cursor=len(line),commands=[list(b'custom-func')],variables=[list(b'FOO')],path=[],home=list(os.fsencode(home or cwd)))
+def request(cwd,line,kind='complete',home=None,env=None,cursor=None):
+    obj=dict(version=2,id=7,kind=kind,cwd=list(os.fsencode(cwd)),line=list(line),cursor=len(line) if cursor is None else cursor,commands=[list(b'custom-func')],variables=[list(b'FOO')],path=[],home=list(os.fsencode(home or cwd)))
     data=json.dumps(obj).encode();p=subprocess.run([str(WORKER)],input=struct.pack('>I',len(data))+data,capture_output=True,timeout=3,env=env)
     if len(p.stdout)<4: raise AssertionError(p.stderr)
-    size=struct.unpack('>I',p.stdout[:4])[0];result=json.loads(p.stdout[4:4+size]);assert result['id']==7
-    return result
+    frames = []
+    remaining = p.stdout
+    while remaining:
+        size = struct.unpack('>I', remaining[:4])[0]
+        frames.append(json.loads(remaining[4:4+size]))
+        remaining = remaining[4+size:]
+    assert all(f['id'] == 7 and f['version'] == 2 for f in frames)
+    assert [f['stage'] for f in frames] == (['preliminary', 'final'] if kind == 'complete' else ['final'])
+    return frames[-1]
 class Completion(unittest.TestCase):
     def setUp(self):self.temp=tempfile.TemporaryDirectory();self.root=pathlib.Path(self.temp.name)
     def tearDown(self):self.temp.cleanup()

@@ -7,6 +7,11 @@ the account's login shell.
 
 ## Terminal matrix
 
+The [guided real-terminal runner](REAL_TERMINALS.md) provides isolated fixtures,
+step instructions, automatic result checks and screenshot/verdict recording for
+the initial editing/paste/resize/exit subset. Complete the remaining checks below
+before signing off any matrix row.
+
 Record versions and font/width settings. Each row starts unverified.
 
 | Surface | Editing and reflow | Paste | Jobs/signals | Restoration on exit |
@@ -18,6 +23,10 @@ Record versions and font/width settings. Each row starts unverified.
 
 On 2026-09-10, Ghostty was found installed, but Computer Use denied access under
 its app safety policy. No real-terminal row was validated by that attempt.
+
+On 2026-09-14, the guided runner was implemented and its shell protocol was
+validated under a test-owned PTY. Computer Use again denied Ghostty access; Kitty
+and tmux were absent. No GUI result or screenshot was recorded by this run.
 
 For each surface:
 
@@ -44,6 +53,11 @@ prompts with 10,000 history entries, large command buffers, a directory containi
 thousands of files and a slow Git repository. Verify that history search and
 suggestion acceptance remain correct. Delay/kill a provider and continue editing.
 Keep a raw benchmark report with the fixture size, storage and build profile.
+
+The 2026-09-11 automated local run combined 10,000 history entries, a 64 KiB
+buffer and 5,000 files and met the initial latency targets. See
+[PERFORMANCE.md](PERFORMANCE.md) for exact fixtures and measurements. This does
+not mark the real-terminal rows or working-day log complete.
 
 ## Ten working days
 

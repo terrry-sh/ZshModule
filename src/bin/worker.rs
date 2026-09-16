@@ -24,8 +24,7 @@ fn main() {
     let mut input = stdin.lock();
     let mut output = stdout.lock();
     while let Ok(request) = rzsh_core::protocol::read::<rzsh_core::protocol::Request>(&mut input) {
-        let response = rzsh_core::completion::handle(request);
-        if rzsh_core::protocol::write(&mut output, &response).is_err() {
+        if rzsh_core::completion::handle(request, &mut output).is_err() {
             break;
         }
     }

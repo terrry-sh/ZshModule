@@ -42,7 +42,19 @@ rzsh_host_events(void)
      * deliberately called back into the host, never inside a Rust allocator. */
     if (queue_front != queue_rear) {
         int level = queue_signal_level();
+        int queued = queue_front;
         struct ttyinfo raw;
+        /* A trap can print while the cursor is inside the editable frame.
+         * Leave that frame before executing it, then make Rust establish a
+         * fresh render origin. Plain resize signals still reflow in place. */
+        while (queued != queue_rear) {
+            queued = (queued + 1) % MAX_QUEUE_SIZE;
+            if (sigtrapped[signal_queue[queued]] & ZSIG_TRAPPED) {
+                (void)write(SHTTY, "\r\n\033[J", 5);
+                editor_events |= 1;
+                break;
+            }
+        }
         gettyinfo(&raw);
         editor_raw = raw;
         settyinfo(&editor_cooked);
@@ -104,6 +116,27 @@ rzsh_host_value(int key, int index, unsigned char *out, size_t cap)
 }
 
 /* 0 complete, 1 incomplete, 2 invalid. No evaluation is performed. */
+/**/
+mod_export uint64_t
+rzsh_host_history(void)
+{
+    int olderr = errflag, oldstatus = lastval, oldnoerrs = noerrs;
+    queue_signals();
+    noerrs = 1;
+    /* FAST uses Zsh's incremental reader and its existing history options.
+     * Fcntl locks may block even in FAST mode; leave those imports to Zsh's
+     * normal prompt lifecycle instead of blocking an active picker. */
+    if (isset(SHAREHISTORY) && !isset(HISTFCNTLLOCK))
+        readhistfile(NULL, 0, HFILE_USE_OPTIONS | HFILE_FAST);
+    history_cursor = NULL;
+    history_cursor_index = 0;
+    errflag = olderr;
+    lastval = oldstatus;
+    noerrs = oldnoerrs;
+    unqueue_signals();
+    return (uint64_t)curhist;
+}
+
 /**/
 mod_export int
 rzsh_host_probe(const unsigned char *bytes, size_t len)
@@ -179,6 +212,17 @@ bin_probe(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
     }
     puts(result == 0 ? "complete" : result == 1 ? "incomplete" : "invalid");
     return 0;
+}
+
+/**/
+mod_export size_t
+rzsh_host_diagnostic(size_t *start, size_t *end, unsigned char *out, size_t cap)
+{
+    size_t len = probe_message ? strlen(probe_message) : 0;
+    *start = probe_start;
+    *end = probe_end;
+    if (out && cap >= len && len) memcpy(out, probe_message, len);
+    return len;
 }
 
 /**/

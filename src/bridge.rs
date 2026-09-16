@@ -10,6 +10,8 @@ unsafe extern "C" {
     fn rzsh_host_line(bytes: *const u8, len: usize, cursor: usize);
     fn rzsh_host_probe(bytes: *const u8, len: usize) -> c_int;
     fn rzsh_host_events() -> c_int;
+    fn rzsh_host_history() -> u64;
+    fn rzsh_host_diagnostic(start: *mut usize, end: *mut usize, out: *mut u8, cap: usize) -> usize;
     fn rzsh_host_value(key: c_int, index: c_int, out: *mut u8, cap: usize) -> usize;
 }
 struct Zsh;
@@ -32,6 +34,24 @@ pub unsafe extern "C" fn rzsh_report_probe(
     .unwrap_or(1)
 }
 impl Host for Zsh {
+    fn inspect(&self, bytes: &[u8]) -> rzsh_core::diagnostics::Inspection {
+        let status = self.probe(bytes);
+        let (mut start, mut end) = (0, 0);
+        let message = unsafe {
+            let n = rzsh_host_diagnostic(&mut start, &mut end, std::ptr::null_mut(), 0);
+            let mut message = vec![0; n];
+            rzsh_host_diagnostic(&mut start, &mut end, message.as_mut_ptr(), n);
+            message
+        };
+        rzsh_core::diagnostics::Inspection {
+            status,
+            range: start.min(bytes.len())..end.min(bytes.len()),
+            message,
+        }
+    }
+    fn refresh_history(&self) -> u64 {
+        unsafe { rzsh_host_history() }
+    }
     fn line(&self, b: &[u8], c: usize) {
         unsafe { rzsh_host_line(b.as_ptr(), b.len(), c) }
     }

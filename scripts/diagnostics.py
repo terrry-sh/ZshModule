@@ -30,11 +30,11 @@ def doctor():
     info = json.loads((ROOT / 'target/build-info.json').read_text())
     checks = []
 
-    def check(name, args, expected=None):
+    def check(name, args, expected=None, exact=False):
         try:
             result = subprocess.run(args, capture_output=True, timeout=3)
             output = (result.stdout + result.stderr).decode(errors='replace').strip()
-            passed = result.returncode == 0 and (expected is None or expected in output)
+            passed = result.returncode == 0 and (expected is None or (output == expected if exact else expected in output))
         except (OSError, subprocess.TimeoutExpired) as error:
             output, passed = str(error), False
         checks.append(dict(name=name, passed=passed, detail=output))
@@ -44,7 +44,11 @@ def doctor():
           'module_path=("$1" $module_path); zmodload rzsh/editor || exit; rzsh-probe "print ok"',
           'doctor', str(ROOT/'target/modules')], 'complete')
     worker = os.environ.get('RZSH_WORKER', str(ROOT/'target'/info['profile']/'rzsh-worker'))
-    check('Worker protocol', [worker, '--version'], 'protocol 1')
+    check('Module protocol', [str(ROOT/'target/zsh-dev'), '-fc',
+          'module_path=("$1" $module_path); zmodload rzsh/editor || exit; rzsh-config protocol',
+          'doctor', str(ROOT/'target/modules')], str(info['worker_protocol']), exact=True)
+    check('Worker protocol', [worker, '--version'],
+          f"rzsh-worker 0.1.0 protocol {info['worker_protocol']}", exact=True)
     check('Configuration', [worker, '--check-config'])
     return dict(build=info, platform=platform.platform(), architecture=platform.machine(),
                 term=os.environ.get('TERM', ''), tmux=bool(os.environ.get('TMUX')),
