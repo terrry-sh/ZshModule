@@ -15,6 +15,9 @@ alongside the remaining release-validation work.
 
 ## Build and run
 
+For a copy-and-paste walkthrough from building to screenshots and visual review,
+see [Build, run and collect terminal acceptance](docs/BUILD_AND_ACCEPTANCE.md).
+
 Requires Rust/Cargo (edition 2024), Clang and the macOS SDK, Make, Git, Autoconf
 and tar. With Homebrew, `brew install autoconf` supplies Autoconf/autoheader.
 Cargo dependencies are pinned in `Cargo.lock`.

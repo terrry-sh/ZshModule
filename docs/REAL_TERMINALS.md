@@ -1,5 +1,8 @@
 # Guided real-terminal acceptance
 
+For an end-to-end command checklist, start with
+[Build, run and collect terminal acceptance](BUILD_AND_ACCEPTANCE.md).
+
 This runner creates an isolated shell fixture and verifies behavior while you
 operate a real Ghostty or Kitty window. The terminal application owns the PTY;
 the launcher passes its terminal directly to rzsh and does not insert another
