@@ -116,6 +116,35 @@ class HarnessFailures(unittest.TestCase):
         _, report = self.reject(exercise, 'shell terminated unexpectedly')
         self.assertEqual(report['process_status'], -signal.SIGKILL)
 
+    def test_hung_up_terminal_cannot_satisfy_a_stale_screen_predicate(self):
+        def exercise(shell):
+            shell.type('print NOT_EXECUTED')
+            shell.expect_input('print NOT_EXECUTED')
+            shell.hangup()
+            shell.expect_input('print NOT_EXECUTED')
+        _, report = self.reject(exercise, 'terminal hung up')
+        self.assertTrue(report['terminal_hung_up'])
+
+    def test_input_after_terminal_hangup_is_rejected(self):
+        def exercise(shell):
+            shell.hangup()
+            shell.send(b'x')
+        _, report = self.reject(exercise, 'Cannot send input: terminal hung up')
+        self.assertTrue(report['terminal_hung_up'])
+
+    def test_post_exit_wait_still_requires_its_predicate_and_honors_deadline(self):
+        def exercise(shell):
+            shell.hangup()
+            shell.wait(lambda: shell.returncode is not None, 'hangup exit', allow_exit=True)
+            started = time.monotonic()
+            try:
+                shell.wait(lambda: False, 'impossible post-exit predicate',
+                           timeout=.15, allow_exit=True)
+            finally:
+                self.assertGreaterEqual(time.monotonic() - started, .15)
+        _, report = self.reject(exercise, 'impossible post-exit predicate')
+        self.assertTrue(report['terminal_hung_up'])
+
     def test_closed_completion_pipe_is_rejected(self):
         def exercise(shell):
             shell.type('exec {RZSH_TEST_FD}>&-; print PIPE_CLOSED')

@@ -57,6 +57,7 @@ thread_local! { static CACHE: RefCell<Cache> = RefCell::new(Cache::default()); }
 pub fn key(request: &Request) -> Vec<u8> {
     let mut request = request.clone();
     request.id = 0;
+    request.disabled_completion_providers.sort_unstable();
     protocol::encode(&request).unwrap_or_default()
 }
 pub fn get(key: &[u8], id: u64) -> Option<Response> {
@@ -87,6 +88,9 @@ pub fn invalidate(key: &[u8]) {
         cache.bytes = cache.entries.iter().map(|entry| entry.size).sum();
     });
 }
+pub fn clear() {
+    CACHE.with(|cache| *cache.borrow_mut() = Cache::default());
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +119,45 @@ mod tests {
         }
         assert!(c.bytes <= MAX_BYTES);
         assert!(c.entries.len() <= 32);
+    }
+
+    #[test]
+    fn provider_policy_is_part_of_cache_identity() {
+        use crate::providers::Provider;
+        let mut r = Request {
+            version: protocol::VERSION,
+            id: 7,
+            kind: "complete".into(),
+            cwd: vec![],
+            line: vec![],
+            cursor: 0,
+            commands: vec![],
+            variables: vec![],
+            path: vec![],
+            home: vec![],
+            disabled_completion_providers: vec![],
+        };
+        let enabled = key(&r);
+        r.disabled_completion_providers = vec![Provider::Git];
+        assert_ne!(enabled, key(&r));
+        r.disabled_completion_providers = vec![Provider::Git, Provider::Cargo];
+        let policy = key(&r);
+        r.id = 100;
+        r.disabled_completion_providers.reverse();
+        assert_eq!(policy, key(&r));
+        let response = Response {
+            version: protocol::VERSION,
+            stage: protocol::Stage::Final,
+            outcome: protocol::Outcome::Success,
+            id: 7,
+            candidates: vec![],
+            text: String::new(),
+            error: None,
+        };
+        put(enabled.clone(), &response);
+        assert!(get(&enabled, 8).is_some());
+        assert!(get(&policy, 8).is_none());
+        clear();
+        assert!(get(&enabled, 8).is_none());
     }
 }

@@ -4,8 +4,12 @@ ascii = false
 suggestions = true
 highlighting = true
 completions = true
+# Built-in IDs: git, cargo, rustup, brew, ssh. Shell/files stay available.
+# Applies to Tab and provider suggestions, not Git prompt discovery.
+disabled_completion_providers = []
 history_match = "substring" # substring or fuzzy; Alt-F toggles inside history
 history_directory = false # Alt-D toggles inside history
+record_directories = false # Opt-in prompt-observed paths; recent-directory has no default key
 
 [abbreviations.gs]
 expansion = "git status"
@@ -26,5 +30,11 @@ expansion = "ls -lah"
 # Default keys, Ctrl-letter and Alt-letter can be rebound in the editor.
 # Multi-key sequences are unsupported. Omitted keys retain their defaults.
 # ctrl-e = "end-of-line"
-# alt-o = "action-picker"
+# alt-o = "recent-directory-insert" # Optional whole-literal-argument replacement
 # alt-i = "inspect-input"
+# Optional logical-line edits; none has a default binding:
+# alt-d = "duplicate-line"
+# alt-k = "move-line-up"
+# alt-j = "move-line-down"
+# alt-o = "insert-line-above" # Alternative to the directory-insertion example above
+# alt-u = "insert-line-below"

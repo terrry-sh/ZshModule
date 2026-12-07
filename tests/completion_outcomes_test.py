@@ -112,7 +112,7 @@ while True:
     header = sys.stdin.buffer.read(4)
     if len(header) != 4: break
     r = json.loads(sys.stdin.buffer.read(struct.unpack('>I', header)[0]))
-    response = dict(version=2, id=r['id'], stage='final', outcome='success',
+    response = dict(version=r['version'], id=r['id'], stage='final', outcome='success',
                     candidates=[], text='', error=None)
     if r['kind'] != 'complete':
         write(response)

@@ -83,7 +83,7 @@ Expansion is undoable and expanded commands enter Zsh history.
 | Alt-B / Alt-F | Move by word; Alt-F accepts one suggested word |
 | Home / End, Ctrl-A / Ctrl-E | Line boundaries; Ctrl-E also accepts a visible suggestion |
 | Backspace / Delete | Delete a grapheme |
-| Up / Down, Ctrl-P / Ctrl-N | Move through multiline input, then history |
+| Up / Down, Ctrl-P / Ctrl-N | Move by logical line, retaining display column across short lines; then history |
 | Ctrl-R | Search history; repeat for older matches; Enter selects for editing |
 | Alt-X | Search and invoke editor actions; `rzsh-config bindings` lists effective keys |
 | Alt-I | Inspect input with Zsh's parser; edits clear the diagnostic |
@@ -98,6 +98,16 @@ Expansion is undoable and expanded commands enter Zsh history.
 
 Inside history search, Alt-F toggles substring/fuzzy matching, Alt-D toggles the
 directory filter, and Alt-N/P scroll the preview. Escape restores the exact draft.
+
+Multiline movement ignores soft wraps and preserves its preferred input column
+across resize. Horizontal movement or editing resets it. Alt-X also offers
+`previous-line`/`next-line`, which stop at the first/last line without recalling
+history; these actions have no default bindings.
+
+Whole logical-line edits are available through Alt-X, with no default keys:
+`duplicate-line`, `move-line-up`, `move-line-down`, `insert-line-above` and
+`insert-line-below`. Each edit is one undo step and never submits input.
+See [cursor and newline rules](docs/FEATURES.md#f8b-atomic-logical-line-operations).
 
 Bracketed paste is inserted as one undoable edit and never automatically
 executed. CRLF and CR are normalized to newlines; pastes above 1 MiB are
@@ -119,17 +129,58 @@ It runs explicit provider commands in a separate
 worker with a one-second deadline. It never evaluates the command being edited.
 Providers are an initial subset, not the full Fish completion collection.
 
+Disable selected built-ins in `config.toml`, for example:
+
+```toml
+disabled_completion_providers = ["brew", "ssh"]
+```
+
+IDs are `git`, `cargo`, `rustup`, `brew`, `ssh` (all enabled by default).
+This applies to completion and provider suggestions, not Git prompt status or
+commands you execute. Shell/files remain available under the existing context
+rules. `rzsh-config help` lists effective states; reload with `rzsh-config reload`.
+Module and worker now use protocol 3; rebuild them together.
+
+Option names and value roles share a schema for Git/Cargo/SSH. The latest
+F6c slice adds scoped Git restore/rebase/branch flags and preserves literal
+`=value` suffixes when completing an option name. See the
+[supported subset](docs/FEATURES.md#f6c-shared-option-name-schema--first-slice).
+Cargo completion also suppresses features already present in other literal
+comma-list components, retaining the component being edited. SSH alias discovery
+uses a selected literal `-F` file with bounded Includes; see the
+[path-resolution rules](docs/FEATURES.md#f6c-literal-ssh--f-discovery).
+
+Recent-directory recording is opt-in:
+
+```toml
+record_directories = true
+```
+
+At an empty primary prompt, use Alt-X → `recent-directory` to search recorded
+visits. Enter stages `builtin cd -- <quoted path>`; a second Enter executes it.
+Escape cancels. There is no default binding. Use `rzsh-config directories list`
+to inspect the separate store, or `rzsh-config directories clear` to clear it.
+See [F7a's scope and privacy rules](docs/FEATURES.md#f7a-recent-directories).
+
+To insert a recorded directory into an existing literal argument, use Alt-X →
+`recent-directory-insert`. Selection replaces that whole token with a quoted
+path, preserving surrounding command bytes; it does not execute anything.
+Escape/Ctrl-G cancels, and one Undo restores the original draft and cursor.
+There is no default key; see [the supported contexts](docs/FEATURES.md#f7b-insert-a-recent-directory-argument).
+
 ## Development and validation
 
 ```sh
 python3 -m venv target/test-venv
 target/test-venv/bin/python -m pip install -r tests/requirements.txt
 bash scripts/test.sh
+python3 scripts/fresh_build.py          # isolated debug + release builds and integration
 bash scripts/integration.sh             # integration only, using the existing build
 bash scripts/integration.sh scenario_test # screen and input/output scenarios
 python3 scripts/bench.py --samples 30   # after a release build
 python3 scripts/bench.py --samples 30 --history-count 10000
 python3 scripts/bench.py --samples 30 --history-count 10000 --buffer-bytes 65536 --directory-count 5000
+target/test-venv/bin/python scripts/multiline_bench.py --samples 30
 python3 scripts/asan.py                 # targeted macOS C bridge check
 ```
 
@@ -140,6 +191,22 @@ screen cells/cursors and exact command streams/status, and saves failure artifac
 under `target/test-artifacts/`. APFS rejects non-UTF-8 filenames; that filesystem
 test is skipped on macOS, while Rust byte quoting and PTY byte preservation are tested.
 
+The fresh-build runner includes current nonignored source changes, excludes existing
+outputs, and retains source identity, tool versions, phase logs and failure artifacts
+under `target/fresh-build/`. It does not modify the existing bundle or personal shell
+configuration. See [fresh-build validation](docs/INTEGRATION_TESTS.md#fresh-build-validation).
+
+For a local, source-independent M8a archive (no publishing or installation):
+
+```sh
+target/test-venv/bin/python scripts/package_bundle.py
+```
+
+This builds an isolated release snapshot, writes a complete source/build/file-hash
+manifest and tests extraction/move with the source/build tree hidden. The runtime
+requires separately installed Python 3.9+ and arm64 macOS at the manifest's minimum
+version. See [local bundles, prerequisites and licensing limits](docs/BUNDLES.md).
+
 For actual Ghostty/Kitty windows, the [guided terminal runner](docs/REAL_TERMINALS.md)
 provides isolated fixtures, keyboard/paste/resize instructions, automatic result
 checks and explicit screenshot review. GUI acceptance remains separate from PTY tests.
@@ -147,7 +214,7 @@ checks and explicit screenshot review. GUI acceptance remains separate from PTY 
 | Location | Responsibility |
 |---|---|
 | `vendor/zsh/` | Upstream Zsh submodule pinned to `zsh-5.9` |
-| `patches/` | Editor selection/exclusivity and parse-only continuation/diagnostic hooks |
+| `patches/` | Editor/parse-only hooks and executable-relative packaged module discovery |
 | `native/editor.c` | Zsh allocation/metafication, module lifecycle, host callbacks |
 | `crates/rzsh-core/` | Buffer, terminal, editor, syntax context, config, providers |
 | `src/bridge.rs`, `src/bin/worker.rs` | Rust ABI boundary and separate worker executable |

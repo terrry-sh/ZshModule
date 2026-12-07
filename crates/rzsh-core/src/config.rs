@@ -8,8 +8,10 @@ pub struct Config {
     pub suggestions: bool,
     pub highlighting: bool,
     pub completions: bool,
+    pub disabled_completion_providers: Vec<crate::providers::Provider>,
     pub history_match: String,
     pub history_directory: bool,
+    pub record_directories: bool,
     pub abbreviations: BTreeMap<String, Abbreviation>,
     pub keybindings: BTreeMap<String, String>,
 }
@@ -31,8 +33,10 @@ impl Default for Config {
             suggestions: true,
             highlighting: true,
             completions: true,
+            disabled_completion_providers: vec![],
             history_match: "substring".into(),
             history_directory: false,
+            record_directories: false,
             abbreviations: BTreeMap::new(),
             keybindings: BTreeMap::new(),
         }
@@ -40,6 +44,7 @@ impl Default for Config {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        crate::providers::Provider::validate_disabled(&self.disabled_completion_providers)?;
         if !["substring", "fuzzy"].contains(&self.history_match.as_str()) {
             return Err("history_match must be substring or fuzzy".into());
         }
@@ -82,6 +87,7 @@ impl Config {
             }
         });
         c.validate()?;
+        c.disabled_completion_providers.sort_unstable();
         Ok(c)
     }
 }
@@ -184,22 +190,74 @@ pub fn current() -> Config {
         s.as_ref().unwrap().clone()
     })
 }
+pub fn completion_policy() -> (bool, Vec<crate::providers::Provider>) {
+    CURRENT
+        .with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|c| (c.completions, c.disabled_completion_providers.clone()))
+        })
+        .unwrap_or_else(|| {
+            let c = current();
+            (c.completions, c.disabled_completion_providers)
+        })
+}
+
+fn provider_help(c: &Config) -> String {
+    let mut lines = vec![
+        "Completion providers (effective state):".to_string(),
+        format!(
+            "  shell/files: {}",
+            if c.completions {
+                "enabled"
+            } else {
+                "disabled (completions=false)"
+            }
+        ),
+    ];
+    for provider in crate::providers::Provider::ALL {
+        let state = if !c.completions {
+            "disabled (completions=false)"
+        } else if c.disabled_completion_providers.contains(&provider) {
+            "disabled"
+        } else {
+            "enabled"
+        };
+        lines.push(format!("  {}: {state}", provider.name()));
+    }
+    lines.push(
+        "Set disabled_completion_providers = [\"git\"] in config.toml to disable a provider."
+            .into(),
+    );
+    lines.push("Git prompt discovery is separate from completion controls.".into());
+    lines.join("\n")
+}
+
 pub fn command(kind: i32, args: &[String]) -> Result<String, String> {
     if kind == 1 {
         return match args.first().map(String::as_str).unwrap_or("show") {
             "reload" => {
                 let c = Config::load()?;
+                let old = current();
+                if c.completions != old.completions
+                    || c.disabled_completion_providers != old.disabled_completion_providers
+                {
+                    crate::cache::clear();
+                }
                 CURRENT.with(|s| *s.borrow_mut() = Some(c));
                 Ok("Configuration reloaded.".into())
             }
             "show" => toml::to_string_pretty(&current()).map_err(|e| e.to_string()),
             "protocol" => Ok(crate::protocol::VERSION.to_string()),
+            "directories" => crate::recent_directories::command(&args[1..]),
             "bindings" => Ok(crate::actions::help(&current().keybindings)),
             "help" => Ok(format!(
-                "{}\n\nabbr add NAME EXPANSION [--anywhere]; abbr erase NAME; abbr list\nabbr save NAME; abbr remove-saved NAME\nUse {{{{cursor}}}} once in an abbreviation. Saved entries live in abbreviations.toml.\nPrecedence: config.toml < saved entries < init/session changes.\nrzsh-config show|reload|bindings|protocol|help\nPicker keys: type to search, arrows/Tab to select, Enter to invoke, Escape to cancel.",
-                crate::actions::help(&current().keybindings)
+                "{}\n\n{}\n\nRecent directories: record_directories={} (opt-in); recent-directory stages cd from an empty primary prompt.\nrzsh-config directories [list|clear] inspects/clears the separate path store.\n\nabbr add NAME EXPANSION [--anywhere]; abbr erase NAME; abbr list\nabbr save NAME; abbr remove-saved NAME\nUse {{{{cursor}}}} once in an abbreviation. Saved entries live in abbreviations.toml.\nPrecedence: config.toml < saved entries < init/session changes.\nrzsh-config show|reload|bindings|protocol|directories|help\nPicker keys: type to search, arrows/Tab to select, Enter to invoke, Escape to cancel.",
+                crate::actions::help(&current().keybindings),
+                provider_help(&current()),
+                current().record_directories
             )),
-            _ => Err("usage: rzsh-config show|reload|bindings|protocol|help".into()),
+            _ => Err("usage: rzsh-config show|reload|bindings|protocol|directories|help".into()),
         };
     }
     let mut c = current();
@@ -284,5 +342,31 @@ mod tests {
             },
         );
         assert!(c.validate().is_err());
+        assert!(!Config::default().record_directories);
+        assert!(toml::from_str::<Config>("record_directories='yes'").is_err());
+    }
+
+    #[test]
+    fn provider_controls_validate_and_report_effective_state() {
+        use crate::providers::Provider;
+        for text in [
+            "disabled_completion_providers=['gti']",
+            "disabled_completion_providers=['Git']",
+            "disabled_completion_providers=['files']",
+            "disabled_completion_providers=true",
+        ] {
+            assert!(toml::from_str::<Config>(text).is_err(), "{text}");
+        }
+        let mut c: Config =
+            toml::from_str("disabled_completion_providers=['git','cargo']").unwrap();
+        c.validate().unwrap();
+        assert!(provider_help(&c).contains("  git: disabled\n"));
+        assert!(provider_help(&c).contains("  rustup: enabled\n"));
+        assert!(provider_help(&c).contains("  shell/files: enabled\n"));
+        c.disabled_completion_providers.push(Provider::Git);
+        assert!(c.validate().is_err());
+        c.completions = false;
+        assert!(provider_help(&c).contains("  ssh: disabled (completions=false)\n"));
+        assert!(Config::default().disabled_completion_providers.is_empty());
     }
 }

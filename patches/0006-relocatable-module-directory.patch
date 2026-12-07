@@ -1,0 +1,49 @@
+--- a/Src/init.c
++++ b/Src/init.c
+@@ -31,6 +31,10 @@
+ 
+ #include "zshpaths.h"
+ #include "zshxmods.h"
++#ifdef __APPLE__
++/* M8a: locate packaged modules without importing security-sensitive MODULE_PATH. */
++#include <mach-o/dyld.h>
++#endif
+ 
+ #include "init.pro"
+ 
+@@ -1043,7 +1047,34 @@
+ 
+     mailpath = mkarray(NULL);
+     psvar    = mkarray(NULL);
+-    module_path = mkarray(ztrdup(MODULE_DIR));
++    {
++        const char *module_dir = MODULE_DIR;
++#ifdef __APPLE__
++        char executable[PATH_MAX], resolved[PATH_MAX];
++        uint32_t length = sizeof(executable);
++        char *part;
++        struct stat status;
++        /* Only the explicit libexec/zsh layout opts into sibling lib/zsh.
++         * Ordinary development/system hosts retain their configured path.
++         * Never use a writable package layout for an elevated execution. */
++        if (getuid() == geteuid() && getgid() == getegid() &&
++            _NSGetExecutablePath(executable, &length) == 0 &&
++            realpath(executable, resolved)) {
++            part = strrchr(resolved, '/');
++            if (part && !strcmp(part + 1, "zsh")) {
++                *part = '\0';
++                part = strrchr(resolved, '/');
++                if (part && !strcmp(part + 1, "libexec") &&
++                    (size_t)(part - resolved) + sizeof("/lib/zsh") <= sizeof(resolved)) {
++                    strcpy(part, "/lib/zsh");
++                    if (!stat(resolved, &status) && S_ISDIR(status.st_mode))
++                        module_dir = resolved;
++                }
++            }
++        }
++#endif
++        module_path = mkarray(metafy((char *)module_dir, -1, META_DUP));
++    }
+     modulestab = newmoduletable(17, "modules");
+     linkedmodules = znewlinklist();
+ 

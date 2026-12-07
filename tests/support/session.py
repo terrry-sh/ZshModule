@@ -33,6 +33,12 @@ class Result:
     stderr: bytes | None = None
 
 
+@dataclasses.dataclass(frozen=True)
+class PendingCommand:
+    sequence: int
+    terminal_offset: int
+
+
 class HarnessFailure(AssertionError):
     def __init__(self, message, artifact, fixture):
         super().__init__(message)
@@ -49,8 +55,9 @@ class Session:
     }
 
     def __init__(self, name, *, columns=80, rows=24, config='suggestions=false\n',
-                 init='', env_override=None, timeout=5, cleanup_timeout=2):
+                 init='', env_override=None, timeout=5, cleanup_timeout=2, launcher=None):
         self.name = name
+        self.launcher = pathlib.Path(launcher) if launcher is not None else ROOT / 'target/bin/rzsh'
         self.timeout = timeout
         self.cleanup_timeout = cleanup_timeout
         self.root = pathlib.Path(tempfile.mkdtemp(prefix='rzsh-integration-'))
@@ -69,6 +76,7 @@ class Session:
         self.closed = False
         self._closing = False
         self.pty_eof = False
+        self.terminal_hung_up = False
         self.control_error = None
         self.failure_reason = None
         self.failure_state = None
@@ -105,7 +113,7 @@ precmd_functions+=(_rzsh_test_ready)
                 os.close(self.control)
                 fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
                 os.chdir(self.cwd)
-                os.execve(str(ROOT / 'target/bin/rzsh'), ['rzsh', '-i'], self.env)
+                os.execve(str(self.launcher), ['rzsh', '-i'], self.env)
             finally:
                 os._exit(127)
         os.close(writer)
@@ -215,18 +223,22 @@ precmd_functions+=(_rzsh_test_ready)
             self.pump(0)
             if self.control_error:
                 self._fail(f'Expected {expected}: {self.control_error}')
+            if self.terminal_hung_up and not allow_exit:
+                self._fail(f'Expected {expected}: terminal hung up')
             if self.returncode is not None and not allow_exit:
                 self._fail(f'Expected {expected}: shell terminated unexpectedly')
             if predicate():
                 return
             if require_control and self.control is None:
                 self._fail(f'Expected {expected}: completion pipe closed')
-            if time.monotonic() >= end or self.returncode is not None:
+            if time.monotonic() >= end or (self.returncode is not None and not allow_exit):
                 self._fail(f'Expected {expected}: deadline expired or shell exited')
             self.pump(min(.05, max(0, end - time.monotonic())))
 
     def send(self, data):
         self._record(send_hex=data.hex())
+        if self.terminal_hung_up:
+            self._fail('Cannot send input: terminal hung up')
         end = time.monotonic() + 5
         while data:
             try:
@@ -269,16 +281,22 @@ precmd_functions+=(_rzsh_test_ready)
                        for i in range(len(visible) - len(lines) + 1))
         self.expect_screen(matches, f'consecutive output rows {lines!r}', timeout=timeout)
 
-    def submit(self, *, timeout=None):
+    def start_command(self, *, typeahead=b''):
+        """Send Enter and optional typeahead together, without waiting for exit."""
         self.pump(0)
-        sequence = self.events[-1][0] + 1
-        offset = len(self.raw)
-        self.press('Enter')
-        self.wait(lambda: any(seq == sequence for seq, _ in self.events),
-                  f'command completion {sequence}', timeout=timeout, require_control=True)
+        command = PendingCommand(self.events[-1][0] + 1, len(self.raw))
+        self.send(b'\r' + typeahead)
+        return command
+
+    def finish_command(self, command, *, timeout=None):
+        self.wait(lambda: any(seq == command.sequence for seq, _ in self.events),
+                  f'command completion {command.sequence}', timeout=timeout, require_control=True)
         self.expect_input('')
-        status = next(status for seq, status in self.events if seq == sequence)
-        return Result(status, bytes(self.raw[offset:]))
+        status = next(status for seq, status in self.events if seq == command.sequence)
+        return Result(status, bytes(self.raw[command.terminal_offset:]))
+
+    def submit(self, *, timeout=None):
+        return self.finish_command(self.start_command(), timeout=timeout)
 
     def capture(self, script, *, timeout=None):
         """For non-TTY commands only: redirect each stream before executing."""
@@ -303,7 +321,7 @@ precmd_functions+=(_rzsh_test_ready)
             self._fail(f'Command result mismatch: expected {expected!r}, actual {actual!r}')
 
     def stock(self, script):
-        return subprocess.run([str(ROOT / 'target/bin/rzsh'), '--stock', '-c', script],
+        return subprocess.run([str(self.launcher), '--stock', '-c', script],
                               env=self.env, cwd=self.cwd, capture_output=True, timeout=5)
 
     def resize(self, columns, rows):
@@ -311,6 +329,18 @@ precmd_functions+=(_rzsh_test_ready)
         self.screen.resize(lines=rows, columns=columns)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
         os.kill(self.pid, signal.SIGWINCH)
+
+    def hangup(self):
+        """Close the owned PTY master, without sending a synthetic process signal."""
+        if self.fd is None:
+            self._fail('Cannot hang up: terminal master is already closed')
+        self.pump(0)
+        self.processes.refresh()
+        self._record(terminal_hangup=True)
+        os.close(self.fd)
+        self.fd = None
+        self.pty_eof = True
+        self.terminal_hung_up = True
 
     def exit(self, status=0):
         self.press('Ctrl-D')
@@ -348,12 +378,22 @@ precmd_functions+=(_rzsh_test_ready)
                       final_cursor=[self.screen.cursor.x, self.screen.cursor.y],
                       process_status=self.returncode, processes=self.processes.report(),
                       completion_error=self.control_error, completion_pending_hex=self.pending.hex(),
-                      completion_pipe_open=self.control is not None, cleanup=self.cleanup,
+                       completion_pipe_open=self.control is not None, cleanup=self.cleanup,
+                       terminal_hung_up=self.terminal_hung_up,
                       cleanup_errors=self.cleanup_errors, fixture=str(self.root),
-                      fixture_exists=self.root.exists())
+                       fixture_exists=self.root.exists(), launcher=str(self.launcher))
         build = ROOT / 'target/build-info.json'
         if build.exists():
             report['build'] = json.loads(build.read_text())
+        manifest = self.launcher.parent.parent / 'manifest.json'
+        if manifest.exists():
+            try:
+                bundle = json.loads(manifest.read_text())
+                report['bundle_id'] = bundle['bundle_id']
+                report['build'] = bundle['build']
+                report['bundle_source_sha256'] = bundle['source'].get('sha256')
+            except (OSError, ValueError, KeyError) as error:
+                report['bundle_manifest_error'] = str(error)
         (self.artifact / 'report.json').write_text(json.dumps(report, indent=2))
         for name in ('stdout', 'stderr'):
             if (self.root / name).exists():

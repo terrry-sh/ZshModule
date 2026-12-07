@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Interactive integration checks using an isolated profile and controlling PTY."""
-import fcntl, os, pathlib, signal, struct, tempfile, termios, time, unittest
+import fcntl, os, pathlib, signal, struct, tempfile, termios, unittest
 from support.legacy import ROOT, Shell
 
 class Interactive(unittest.TestCase):
@@ -27,35 +27,6 @@ class Interactive(unittest.TestCase):
         self.shell.command("rzsh-probe 'echo $(print NEVER)'",b'\r\ncomplete\r\n')
         self.shell.command("rzsh-probe 'if true; then'",b'\r\nincomplete\r\n')
         self.shell.command("rzsh-probe 'echo )'",b'\r\ninvalid\r\n')
-    def test_terminal_and_job_control(self):
-        self.shell.command("stty -a; print DONE", b'\r\nDONE\r\n')
-        self.shell.send(b'sleep 20\r')
-        time.sleep(.1)
-        self.shell.send(b'\x1a')
-        self.shell.until('❯ '.encode())
-        self.shell.send(b'fg\r')
-        time.sleep(.1)
-        self.shell.send(b'\x03')
-        self.shell.until('❯ '.encode())
-        self.shell.command('print STATUS:$?', b'\r\nSTATUS:130\r\n')
-    def test_core_reads(self):
-        self.shell.send(b'read -k 1 answer; print ANSWER:$answer\r')
-        time.sleep(.1); self.shell.send(b'y')
-        self.shell.until(b'ANSWER:y\r\n')
-        self.shell.command('read -t 0.05 answer; print TIMEOUT:$?', b'\r\nTIMEOUT:1\r\n')
-        # Readiness checks must leave the byte after Enter for the running command.
-        self.shell.send(b'read -k 1 answer; print TYPEAHEAD:$answer\rQ')
-        self.shell.until(b'\r\nTYPEAHEAD:Q\r\n')
-    def test_reentrant_trap_key_read(self):
-        self.shell.command("trap 'read -k 1 answer; print TRAP_KEY:$answer' USR1", '❯ '.encode())
-        self.shell.send(b'print AFTER_TRAP_READ'); self.shell.until(b'AFTER_TRAP_READ')
-        os.kill(self.shell.pid, signal.SIGUSR1)
-        time.sleep(.05); self.shell.send(b'y')
-        self.shell.until(b'TRAP_KEY:y\r\n')
-        self.shell.send(b'\r'); self.shell.until(b'\r\nAFTER_TRAP_READ\r\n'); self.shell.until('❯ '.encode())
-        self.shell.command("trap 'read -t 0.05 -k 1 answer; print TRAP_TIMEOUT:$?' USR1", '❯ '.encode())
-        os.kill(self.shell.pid, signal.SIGUSR1)
-        self.shell.until(b'TRAP_TIMEOUT:1\r\n')
     def test_zsh_syntax_corpus(self):
         cases = [
             ('a=(one two); print OUT:$a[2]', b'OUT:two'),
@@ -77,16 +48,6 @@ class Interactive(unittest.TestCase):
         self.shell.send(b'\x1b[200~zz\x1b[201~\r')
         self.shell.until(b'command not found: zz'); self.shell.until('❯ '.encode())
         self.shell.send(b'print ACB\x1b[D\x7f\r'); self.shell.until(b'\r\nAB\r\n')
-    def test_history_suggestion_and_completion(self):
-        self.shell.command('print SUGGESTION', b'\r\nSUGGESTION\r\n')
-        self.shell.send(b'print SUG')
-        self.shell.until(b'GESTION')
-        self.shell.send(b'\x06\r'); self.shell.until(b'\r\nSUGGESTION\r\n')
-        self.shell.send(b'git sw\t')
-        self.shell.until(b'Switch branches')
-        self.shell.send(b'\r')
-        self.shell.until(b'git switch')
-        self.shell.send(b'\x03')
     def test_heredoc_paste_and_undo(self):
         self.shell.command("abbr add zz 'print EXPANDED'", '❯ '.encode())
         self.shell.send(b'cat <<EOF\r'); self.shell.until(b'... ')
@@ -100,15 +61,6 @@ class Interactive(unittest.TestCase):
         self.shell.until('❯ '.encode())
         self.shell.send(b"\x1b[200~print -r -- 'a\r\nb'\x1b[201~\r")
         self.shell.until(b'\r\na\r\nb\r\n')
-    def test_trap_redraw_and_invalid_bytes(self):
-        self.shell.command("trap 'print SIGNAL_OK' USR1", '❯ '.encode())
-        self.shell.send(b'print SURVIVES')
-        self.shell.until(b'SURVIVES')
-        os.kill(self.shell.pid, signal.SIGUSR1)
-        self.shell.until(b'SIGNAL_OK\r\n')
-        self.shell.send(b'\r'); self.shell.until(b'\r\nSURVIVES\r\n'); self.shell.until('❯ '.encode())
-        self.shell.send(b"print -rn -- '\xff' | od -An -tx1 | tr -d '[:space:]'; print :BYTES\r")
-        self.shell.until(b'\r\nff:BYTES\r\n')
     def test_config_reload_keeps_last_good_and_init_can_use_abbr(self):
         directory=pathlib.Path(self.temp.name)/'config/rzsh'; directory.mkdir(parents=True)
         config=directory/'config.toml'
@@ -122,28 +74,6 @@ class Interactive(unittest.TestCase):
         with_shell=Shell(pathlib.Path(self.temp.name))
         try: with_shell.command('ii', b'\r\nINITIALIZED\r\n')
         finally: with_shell.close()
-    def test_shared_history(self):
-        self.shell.command('print FROM_FIRST_SESSION', b'\r\nFROM_FIRST_SESSION\r\n')
-        other=Shell(pathlib.Path(self.temp.name))
-        try:
-            other.send(b'print FROM_FIRST_'); other.until(b'SESSION')
-            other.send(b'\x06\r'); other.until(b'\r\nFROM_FIRST_SESSION\r\n')
-        finally: other.close()
-    def test_history_search_and_chronological_navigation(self):
-        self.shell.command('print HISTORY_NEEDLE_ONE', b'\r\nHISTORY_NEEDLE_ONE\r\n')
-        self.shell.command('print HISTORY_NEEDLE_TWO', b'\r\nHISTORY_NEEDLE_TWO\r\n')
-        self.shell.send(b'\x12NEEDLE_ONE'); self.shell.until(b'history: NEEDLE_ONE')
-        self.shell.send(b'\r\r'); self.shell.until(b'\r\nHISTORY_NEEDLE_ONE\r\n'); self.shell.until('❯ '.encode())
-        self.shell.send(b'print ORIGINAL\x12NO_SUCH_HISTORY_93847')
-        self.shell.until(b'history: NO_SUCH_HISTORY_93847')
-        self.shell.send(b'\r\r'); self.shell.until(b'\r\nORIGINAL\r\n'); self.shell.until('❯ '.encode())
-        first=pathlib.Path(self.temp.name)/'first';second=pathlib.Path(self.temp.name)/'second'
-        first.mkdir();second.mkdir()
-        self.shell.command("cd '"+str(first)+"'",'❯ '.encode())
-        self.shell.command('print OLDER_DIRECTORY_ENTRY',b'\r\nOLDER_DIRECTORY_ENTRY\r\n')
-        self.shell.command("cd '"+str(second)+"'",'❯ '.encode())
-        self.shell.command("cd '"+str(first)+"'; print RECENT_MOVE",b'\r\nRECENT_MOVE\r\n')
-        self.shell.send(b'\x1b[A\r');self.shell.until(b'\r\nRECENT_MOVE\r\n')
     def test_backslash_continuation_and_partial_paste_events(self):
         self.shell.send(b'print CONT\\\r'); self.shell.until(b'... ')
         self.shell.send(b'INUED\r'); self.shell.until(b'\r\nCONTINUED\r\n'); self.shell.until('❯ '.encode())

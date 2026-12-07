@@ -1,6 +1,6 @@
 //! Native providers. No Fish scripts or input command lines are evaluated.
 use crate::{
-    completion_context::{Context, Value, context},
+    completion_context::{Context, Value, context, options},
     protocol::{self, Candidate, Outcome, Request, Response, Stage},
     syntax,
     terminal::visible,
@@ -138,6 +138,13 @@ fn git_globals(c: &Context) -> Vec<OsString> {
         .collect()
 }
 
+fn feature_identity<'a>(value: &'a [u8], sole_package: Option<&[u8]>) -> &'a [u8] {
+    sole_package
+        .and_then(|package| value.strip_prefix(package))
+        .and_then(|rest| rest.strip_prefix(b"/"))
+        .unwrap_or(value)
+}
+
 fn cargo_values(
     c: &Context,
     cwd: &Path,
@@ -190,20 +197,25 @@ fn cargo_values(
         .map(|(_, name)| name.as_slice())
         .collect();
     let members = data["workspace_members"].as_array();
+    let eligible: Vec<_> = packages
+        .iter()
+        .filter(|package| {
+            members.is_none_or(|ids| ids.contains(&package["id"]))
+                && (c.value == Some(Value::Package)
+                    || selected.is_empty()
+                    || selected.contains(&package["name"].as_str().unwrap().as_bytes()))
+        })
+        .collect();
+    let sole_package = if eligible.len() == 1 {
+        eligible[0]["name"].as_str().map(str::as_bytes)
+    } else {
+        None
+    };
     let mut entries = vec![];
-    for package in packages {
+    for package in eligible {
         let Some(name) = package["name"].as_str() else {
             continue;
         };
-        if members.is_some_and(|ids| !ids.contains(&package["id"])) {
-            continue;
-        }
-        if c.value != Some(Value::Package)
-            && !selected.is_empty()
-            && !selected.contains(&name.as_bytes())
-        {
-            continue;
-        }
         match c.value {
             Some(Value::Package) => entries.push((
                 name.as_bytes().to_vec(),
@@ -248,9 +260,22 @@ fn cargo_values(
             _ => {}
         }
     }
+    if c.value == Some(Value::Features) {
+        let used: BTreeSet<_> = c
+            .used_features
+            .iter()
+            .map(|feature| feature_identity(feature, sole_package))
+            .collect();
+        entries.retain(|(name, _, _)| !used.contains(feature_identity(name, sole_package)));
+    }
     entries
 }
 type Entry = (Vec<u8>, String, &'static str);
+
+fn expand_home(c: &Context) -> bool {
+    // -F~/file is an attached literal argument, not shell word-initial tilde.
+    !(c.head == b"-F" && c.words.first().is_some_and(|command| command == b"ssh"))
+}
 
 fn local_candidates(r: &Request, c: &Context) -> Vec<Candidate> {
     if c.unsafe_context {
@@ -292,7 +317,7 @@ fn local_candidates(r: &Request, c: &Context) -> Vec<Candidate> {
             entries.push((n, "shell variable".into(), "variable"));
         }
     } else if c.value.is_none() || matches!(c.value, Some(Value::File | Value::Directory)) {
-        let expanded = if c.prefix.starts_with(b"~/") {
+        let expanded = if c.prefix.starts_with(b"~/") && expand_home(c) {
             let mut p = r.home.clone();
             p.extend_from_slice(&c.prefix[1..]);
             p
@@ -347,8 +372,32 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
     if c.unsafe_context || c.prefix.starts_with(b"$") {
         return vec![];
     }
+    if c.words
+        .first()
+        .and_then(|command| crate::providers::Provider::for_command(command))
+        .is_some_and(|provider| r.disabled_completion_providers.contains(&provider))
+    {
+        return vec![];
+    }
     let cwd = path(&r.cwd);
     let mut entries: Vec<Entry> = vec![];
+    if !c.command && c.value.is_none() && !c.options_ended {
+        let command = c.words.first().map(Vec::as_slice).unwrap_or(b"");
+        let sub = c.positionals.first().map(Vec::as_slice).unwrap_or(b"");
+        for spec in options(command, sub) {
+            if !c.tail.is_empty() && spec.value.is_none() {
+                continue;
+            }
+            for name in spec.names {
+                entries.push((name.as_bytes().to_vec(), spec.description.into(), "option"));
+            }
+        }
+        // An option-name prefix requires no refs, metadata or alias discovery.
+        // Local files remain handled separately, under the existing rules.
+        if c.prefix.starts_with(b"-") && matches!(command, b"git" | b"cargo" | b"ssh") {
+            return candidates(r, c, entries);
+        }
+    }
     let mut add = |values: &[(&str, &str)], kind| {
         for (name, desc) in values {
             entries.push((name.as_bytes().to_vec(), (*desc).into(), kind))
@@ -378,7 +427,11 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
                     entries.push((item, "Git reference".into(), "value"));
                 }
             }
-            Value::Host => entries.extend(crate::ssh_config::hosts(&path(&r.home))),
+            Value::Host => entries.extend(crate::ssh_config::hosts(
+                &path(&r.home),
+                &cwd,
+                &c.ssh_config,
+            )),
             _ => {}
         }
     } else if !c.command {
@@ -388,40 +441,34 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
             .map_or("", |s| std::str::from_utf8(s).unwrap_or(""));
         match command {
             "git" => {
-                add(
-                    &[
-                        ("add", "Stage changes"),
-                        ("branch", "List or create branches"),
-                        ("checkout", "Switch branches or restore files"),
-                        ("switch", "Switch branches"),
-                        ("commit", "Record staged changes"),
-                        ("diff", "Compare changes"),
-                        ("fetch", "Download remote references"),
-                        ("log", "Show commits"),
-                        ("merge", "Merge histories"),
-                        ("pull", "Fetch and integrate"),
-                        ("push", "Update remote references"),
-                        ("rebase", "Reapply commits"),
-                        ("restore", "Restore working-tree files"),
-                        ("status", "Show working-tree state"),
-                        ("tag", "List or create tags"),
-                        ("remote", "Manage remotes"),
-                        ("--help", "Command help"),
-                        ("--version", "Version"),
-                        ("-C", "Repository directory"),
-                        ("--work-tree", "Working tree"),
-                        ("--git-dir", "Git directory"),
-                    ],
-                    "option",
-                );
+                if c.positionals.is_empty() {
+                    add(
+                        &[
+                            ("add", "Stage changes"),
+                            ("branch", "List or create branches"),
+                            ("checkout", "Switch branches or restore files"),
+                            ("switch", "Switch branches"),
+                            ("commit", "Record staged changes"),
+                            ("diff", "Compare changes"),
+                            ("fetch", "Download remote references"),
+                            ("log", "Show commits"),
+                            ("merge", "Merge histories"),
+                            ("pull", "Fetch and integrate"),
+                            ("push", "Update remote references"),
+                            ("rebase", "Reapply commits"),
+                            ("restore", "Restore working-tree files"),
+                            ("status", "Show working-tree state"),
+                            ("tag", "List or create tags"),
+                            ("remote", "Manage remotes"),
+                        ],
+                        "option",
+                    );
+                }
                 let globals = git_globals(c);
                 let sub = c
                     .positionals
                     .first()
                     .map_or("", |w| std::str::from_utf8(w).unwrap_or(""));
-                if !sub.is_empty() {
-                    entries.retain(|(_, _, kind)| *kind != "option");
-                }
                 let args = match sub {
                     _ if c.options_ended => vec![
                         "ls-files",
@@ -466,49 +513,26 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
                         entries.push((item.to_vec(), format!("git {sub}"), "value"))
                     }
                 }
-                if !sub.is_empty() {
-                    for flag in ["--help", "--verbose", "--quiet"] {
-                        entries.push((flag.as_bytes().to_vec(), "Git option".into(), "option"));
-                    }
-                }
-                if sub == "commit" {
-                    for (flag, desc) in [
-                        ("-m", "Commit message"),
-                        ("--amend", "Amend last commit"),
-                        ("--all", "Stage modified tracked files"),
-                    ] {
-                        entries.push((flag.as_bytes().to_vec(), desc.into(), "option"));
-                    }
-                }
             }
             "cargo" => {
-                add(
-                    &[
-                        ("build", "Compile package"),
-                        ("check", "Type-check package"),
-                        ("test", "Run tests"),
-                        ("run", "Run binary"),
-                        ("clippy", "Run lints"),
-                        ("fmt", "Format source"),
-                        ("doc", "Build documentation"),
-                        ("new", "Create package"),
-                        ("add", "Add dependency"),
-                        ("remove", "Remove dependency"),
-                        ("update", "Update dependencies"),
-                        ("clean", "Remove artifacts"),
-                        ("--release", "Release profile"),
-                        ("--workspace", "All workspace members"),
-                        ("--package", "Select package"),
-                        ("--bin", "Select binary"),
-                        ("--features", "Enable features"),
-                        ("--all-features", "All features"),
-                        ("--no-default-features", "Disable defaults"),
-                        ("--help", "Help"),
-                    ],
-                    "option",
-                );
-                if c.words.len() > 1 {
-                    entries.retain(|(n, _, _)| n.starts_with(b"-"));
+                if c.positionals.is_empty() {
+                    add(
+                        &[
+                            ("build", "Compile package"),
+                            ("check", "Type-check package"),
+                            ("test", "Run tests"),
+                            ("run", "Run binary"),
+                            ("clippy", "Run lints"),
+                            ("fmt", "Format source"),
+                            ("doc", "Build documentation"),
+                            ("new", "Create package"),
+                            ("add", "Add dependency"),
+                            ("remove", "Remove dependency"),
+                            ("update", "Update dependencies"),
+                            ("clean", "Remove artifacts"),
+                        ],
+                        "option",
+                    );
                 }
             }
             "rustup" => {
@@ -582,22 +606,12 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
                 }
             }
             "ssh" => {
-                add(
-                    &[
-                        ("-p", "Port"),
-                        ("-i", "Identity file"),
-                        ("-l", "Login name"),
-                        ("-J", "Jump host"),
-                        ("-L", "Local forwarding"),
-                        ("-R", "Remote forwarding"),
-                        ("-v", "Verbose"),
-                        ("-F", "Configuration file"),
-                        ("-o", "SSH option"),
-                    ],
-                    "option",
-                );
                 if c.positionals.is_empty() {
-                    entries.extend(crate::ssh_config::hosts(&path(&r.home)));
+                    entries.extend(crate::ssh_config::hosts(
+                        &path(&r.home),
+                        &cwd,
+                        &c.ssh_config,
+                    ));
                 } else {
                     entries.clear();
                 }
@@ -627,7 +641,7 @@ fn candidates(r: &Request, c: &Context, entries: Vec<Entry>) -> Vec<Candidate> {
             continue;
         }
         let label = visible(&name);
-        let value = if !c.head.is_empty() && name.starts_with(b"~/") {
+        let value = if !c.head.is_empty() && name.starts_with(b"~/") && expand_home(c) {
             [&r.home[..], &name[1..]].concat()
         } else {
             name.clone()
@@ -667,6 +681,10 @@ pub fn handle(r: Request, output: &mut impl std::io::Write) -> std::io::Result<(
     };
     if r.version != protocol::VERSION {
         response.outcome = Outcome::ProtocolMismatch;
+    } else if crate::providers::Provider::validate_disabled(&r.disabled_completion_providers)
+        .is_err()
+    {
+        response.outcome = Outcome::InvalidData;
     } else if r.kind == "git" {
         response.text = git_prompt(&path(&r.cwd));
     } else if r.kind == "complete" {
@@ -706,6 +724,22 @@ mod tests {
         assert_eq!(syntax::quote(&[255, b' ']), vec![b'\'', 255, b' ', b'\'']);
     }
     #[test]
+    fn feature_identity_requires_literal_equality_or_one_known_package() {
+        let same_feature = |candidate: &[u8], used: &[u8], sole_package: Option<&[u8]>| {
+            feature_identity(candidate, sole_package) == feature_identity(used, sole_package)
+        };
+        assert!(same_feature(b"serde", b"serde", None));
+        assert!(same_feature(b"alpha/serde", b"alpha/serde", None));
+        assert!(!same_feature(b"serde", b"Serde", Some(b"alpha")));
+        assert!(!same_feature(b"serde", b"alpha/serde", None));
+        assert!(!same_feature(b"alpha/serde", b"serde", None));
+        assert!(same_feature(b"serde", b"alpha/serde", Some(b"alpha")));
+        assert!(same_feature(b"alpha/serde", b"serde", Some(b"alpha")));
+        assert!(!same_feature(b"beta/serde", b"serde", Some(b"alpha")));
+        assert!(!same_feature(b"serde", b"dep?/serde", Some(b"alpha")));
+        assert!(!same_feature(b"serde", b"dep:serde", Some(b"alpha")));
+    }
+    #[test]
     fn context_after_pipe() {
         let r = Request {
             version: protocol::VERSION,
@@ -718,6 +752,7 @@ mod tests {
             variables: vec![],
             path: vec![],
             home: vec![],
+            disabled_completion_providers: vec![],
         };
         let c = context(&r);
         assert!(c.command);

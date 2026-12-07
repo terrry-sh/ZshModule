@@ -39,7 +39,7 @@ expressions suppress completion.
 This is a finite option schema, not compsys or a complete CLI model. Git -c and
 Cargo --config input are not applied to provider queries. Cargo metadata uses
 offline/no-deps and can fail for unavailable workspaces. SSH reads the default
-user config: -F completes a path but does not switch alias discovery to that file.
+user config unless a supported literal `-F` selects another file (see below).
 Include traversal is limited to depth 8, 64 files, 256 KiB/file, 1 MiB total and
 8,192 directory entries. Conditional Host includes are conservative; Match
 includes are skipped. No Match/exec evaluation occurs.
@@ -48,7 +48,7 @@ tests/completion_context_test.py checks candidates, ranges and arguments parsed
 or executed by the built Zsh. Existing worker tests cover cancellation, timeouts,
 cache behavior, malformed replies and raw-byte quoting.
 
-### Completion refresh (first F6a delivery)
+### Completion feedback and refresh (F6a)
 
 Dismiss an open completion menu with Ctrl-G, then use Alt-X and select
 `complete-refresh` to recompute candidates for the current draft and cursor.
@@ -61,12 +61,434 @@ result becomes the ordinary Tab cache value. Draft bytes, cursor and command
 status remain unchanged until selection; Enter selects and a subsequent Enter
 submits. Refresh uses the existing one-second worker deadline and request-ID /
 draft checks. Ctrl-G cancels pending work and typing invalidates it. The action
-respects `completions = false` and does not change the worker protocol.
+respects `completions = false`.
 
 `completion_refresh_test` checks a newly created file within the cache interval,
 picker/custom binding, exact executed argument bytes, cancelled-cache invalidation,
-editing during a request and timeout recovery. More detailed provider failure
-reasons and retaining fallback files through provider failure remain F6a work.
+editing during a request and timeout recovery.
+
+Completion distinguishes no matches, a missing executable, provider failure,
+invalid provider data and timeout. Short fixed notices explain recovery without
+displaying arbitrary provider stderr. Notices remain visible beside surviving
+candidates while filtering; cancellation dismisses both silently.
+
+Protocol 3 sends one preliminary local-candidate frame before command-specific
+discovery, then a final merged result. A timeout, crash or malformed final frame
+retains only validated preliminary candidates. Neither frame resets the original
+one-second deadline; blocked local filesystem discovery can still time out before
+fallback candidates exist. Only successful final results (including no matches)
+are cached. Module, worker and build-info protocol versions must match; rebuild
+them together after upgrading.
+
+`completion_outcomes_test` covers executable fixtures for each outcome, mixed
+provider/file results, exact quoted mid-command argv, uncached failure recovery,
+cancellation/edits, and stale, truncated, oversized and repeated protocol frames.
+
+## F6b: per-provider completion control
+
+In the top-level `config.toml`, set:
+
+```toml
+disabled_completion_providers = ["brew", "ssh"]
+```
+
+The default `[]` enables all five built-ins. IDs are case-sensitive `git`,
+`cargo`, `rustup`, `brew`, `ssh`; unknown IDs, duplicates and non-array/non-string
+values are rejected. `rzsh-config show` includes the canonical policy and
+`rzsh-config help` lists each provider's effective state, including the global
+`completions = false` override. Invalid reloads preserve the last-good settings;
+invalid startup configuration retains the existing defaults-with-warning behavior.
+
+Disabling a provider prevents both static candidates and discovery for that
+command, including suggestion-triggered requests. SSH disable skips alias/config
+and known-host reads; it is not merely a switch for spawning the `ssh` executable.
+Shell commands/variables and files remain available subject to the existing
+context restrictions and global completion switch. Other providers remain usable.
+There are no configurable shell-command hooks. These switches neither restrict
+commands explicitly executed by Zsh nor disable separate Git prompt discovery.
+Ordinary history suggestions remain independent of provider completion.
+
+Requests carry the validated policy; canonical policy is part of cache identity.
+A successful completion-policy change clears the cache. A reload from a host trap
+also retires pending discovery, completion menus and provider-derived ghost text
+before polling old results, while preserving history/action menus and Git prompt
+work. New completion requests use the new state; invalid reloads do not change it.
+
+Protocol 3 requires the policy field. Old requests are rejected as protocol
+mismatches before discovery, and the module rejects protocol-2 replies.
+Module, worker, build metadata and smoke checks were updated together; rebuild the
+bundle rather than mixing binaries. The one-second deadline and 2 MiB framing
+bound are unchanged. `rzsh doctor` checks module/worker compatibility.
+
+`provider_controls_test` covers external sentinels for Tab and automatic
+suggestions, SSH FIFO read prevention, unaffected providers and quoted local
+selection, last-good reloads with cached/in-flight data, ghost retirement,
+effective help, independent Git prompt discovery and protocol-2 incompatibility.
+
+## F6c: shared option-name schema — first slice
+
+The option schema in `completion_context.rs` now supplies both names/descriptions
+and value roles for the Git/Cargo/SSH subset. Git global options apply before the
+subcommand; subcommand options are scoped rather than inferred from the next
+word. Notably, `git -C` takes a directory, while `git branch -C` copies a branch
+and must not consume the next token as a directory value.
+
+| Context | Declared option-name subset (long names and aliases) |
+|---|---|
+| Git before the subcommand | `-C`, `-c`, `--git-dir`, `--work-tree`, `--no-pager`, `--help`, `--version` |
+| `git restore` | `--source/-s`, `--staged/-S`, `--worktree/-W`, `--ours`, `--theirs`, `--patch/-p`, `--quiet/-q`, `--help` |
+| `git rebase` | `--onto`, `--interactive/-i`, `--continue`, `--abort`, `--skip`, `--quit`, `--rebase-merges`, `--quiet/-q`, `--verbose/-v`, `--help` |
+| `git branch` | `--set-upstream-to/-u`, `--unset-upstream`, `--delete/-d/-D`, `--move/-m/-M`, `--copy/-c/-C`, `--list/-l`, `--format`, `--quiet/-q`, `--verbose/-v`, `--help` |
+| Existing Cargo contexts | `--package/-p`, `--exclude`, `--bin`, `--features/-F`, `--manifest-path`, `--target-dir`, `--target`, `--profile`, `--jobs/-j`, `--color`, `--config`, `--release`, `--workspace`, `--all-features`, `--no-default-features`, `--help` |
+
+This is a finite built-in subset, not a claim to enumerate every installed tool's
+options or validate every option/subcommand combination. Cargo retains its
+existing generic option subset; exact name-set tests cover build/check/test/run/
+clippy/doc. SSH's existing names/value roles also use the schema; selecting an
+alternate SSH `-F` file for alias discovery is described in the later slice below.
+
+An option-name prefix starting with `-` avoids ref/metadata/alias discovery;
+file fallback remains separate. Pending value roles and redirection paths take
+precedence over names, and `--` suppresses option candidates. Opaque values do not
+invent option or file candidates. The F6b disable policy still gates all provider
+names. Unsupported wrappers/dynamic contexts remain conservative, with no shell
+evaluation.
+
+Completion replaces the entire active token, preserving surrounding suffix
+arguments. When the cursor is within an option name before an existing `=value`,
+it preserves that literal value and reconstructs quoting for the whole token;
+only value-taking names are offered in that case. Completing a known value after
+`=` keeps the option head. Short aliases use the same roles as their long forms;
+combined short-option forms and speculative recovery of unknown value roles are
+not added.
+
+`completion_options_test` compares exact candidate sets, byte ranges, insertion
+bytes and kinds, including wrappers, quotes, redirections, `--`, inline values,
+later Cargo package constraints and preserved comma-list suffixes. External
+sentinels prove name-prefix requests do not invoke provider tools. Real menu
+selection checks no premature execution, cursor preservation, undo/redo and
+exact NUL-separated argv against stock Zsh.
+Cargo feature de-duplication and alternate SSH `-F` discovery are described below.
+Protocol 3, the one-second deadline and 2 MiB frame bound are unchanged.
+
+## F6c: Cargo feature de-duplication
+
+Feature candidates already present in **other** literal comma-list components
+are suppressed. The component containing the cursor is excluded from that used
+set, so an existing feature remains completable while editing it. Components
+before and after the cursor, plus other recognized literal `--features`/`-F`
+arguments in the same parsed command, contribute to the used set.
+
+- Identity comparisons are case-sensitive, even though candidate prefix matching
+  remains case-insensitive. Empty components do not suppress anything; existing
+  commas, quoting semantics, option heads and suffix arguments are preserved.
+- Exact qualified identifiers such as `alpha/serde` suppress the same identifier.
+  Bare `serde` and `alpha/serde` are equivalent only when metadata and package
+  selection identify exactly one eligible workspace package, `alpha`.
+  With multiple eligible packages, ambiguous bare/qualified spellings remain
+  available rather than guessing which package a bare name refers to.
+- Literal dependency/weak-dependency spellings are not resolved into workspace
+  feature aliases. No default-feature, feature-implication or `--all-features`
+  expansion is inferred. Quoted whitespace-separated feature sets are not
+  normalized by this comma-list slice.
+- Another command, arguments after `--`, redirection filenames and dynamic
+  values do not provide feature exclusions. No input is evaluated. Existing
+  conservative context boundaries and offline metadata discovery are unchanged.
+
+Suppression changes only the offered candidates; it does not rewrite pre-existing
+duplicates or validate the whole list. A duplicate-only match reports the existing
+no-completions notice without changing the draft or executing anything.
+Selection still replaces the whole active token with the updated active component,
+retaining other components. Undo/redo and explicitly submitted argv remain exact.
+
+`cargo_feature_duplicates_test` covers forward/backward/current components,
+long/short and separate/inline flags, repeated feature arguments, quoted/escaped
+lists, Unicode byte offsets, package identity ambiguity, disabled discovery,
+no-match recovery and real-shell selection. SSH `-F` alias discovery is described
+below. No protocol, cache policy, deadline or frame-bound change is required.
+
+## F6c: literal SSH `-F` discovery
+
+Alias completion uses the last supported literal `-F` in the current SSH command,
+including flags immediately after the destination, but not flags belonging to
+its remote command. The same selection applies to literal jump-host values.
+SSH and wrappers are not launched by discovery; no configuration conditions,
+Match/exec, command substitutions or arbitrary options are evaluated.
+
+| Input / path | Discovery rule |
+|---|---|
+| No `-F` | Read the request home's `.ssh/config` |
+| `-F selected` or `-Fselected` | Read `selected` relative to the request working directory |
+| `-F /absolute/path` | Read that absolute file |
+| `-F=selected` | Attached short argument: read the file literally named `=selected`, **not** `selected` |
+| Repeated `-F` | Last parsed value wins |
+| `-F none` / `-Fnone` | Skip config alias discovery; `-F ./none` can still read a file named `none` |
+| Separate, unquoted `-F ~/selected` | Expand the word-initial `~/` using the request home, including forms such as `~/"config space"` |
+| Quoted `-F "~/selected"` or attached `-F~/selected` | No tilde expansion: use a literal `~/selected` path relative to the working directory |
+| Missing/unreadable/empty, dynamic, or unsupported root | Do not fall back to default config aliases; unquoted `~other-user` is unsupported rather than querying account databases |
+
+These rules model literal arguments, not general shell evaluation. Wrapper
+assignments are not applied to discovery; the request's home/cwd remain its base.
+The finite SSH option schema handles known value-taking flags; this is not a
+complete OpenSSH parser or support for arbitrary combined short options.
+`--` ends option parsing, redirection operands are not selectors, and parsing
+stops at the first remote-command word or shell command boundary. Completing an
+attached `-F` file argument follows the same literal short-argument semantics.
+
+**Include resolution is independent of the selected root's directory.** Absolute
+Include paths stay absolute; `~/...` uses the request home; other relative
+Include paths (including nested ones) use `<home>/.ssh`, not the alternate root's
+parent. `~other-user`, `$`/`%`/backtick expansion and condition evaluation are
+unsupported. Globs traverse path components without a shell, sort matches,
+exclude hidden names unless explicitly matched and retain the existing budgets:
+root depth 0 with at most 8 Include edges, 64 canonical files including the root,
+256 KiB per config, 1 MiB aggregate config bytes and 8,192 enumerated directory
+entries. Canonical visits break cycles; oversize configs contribute no aliases.
+Conditional Host Includes remain conservative and Match Includes are skipped.
+Blocked filesystems remain subject to the outer one-second worker deadline.
+
+Default unhashed `<home>/.ssh/known_hosts` discovery remains independent, including
+with `-F none` or a missing selected file. The provider does not follow a selected
+config's `UserKnownHostsFile` directive or read system SSH config automatically.
+F6b SSH disablement skips both config and known-host discovery entirely.
+No network connections are made.
+
+`ssh_config_selection_test` checks exact candidate sets, byte ranges and insertion,
+cwd/home/absolute/quoted/attached paths, selector ordering, Includes, conditions,
+cycles, depth/file/byte budgets, disabled FIFO reads, dynamic-root rejection and
+real-menu selection/undo/redo with exact argv. A separate self-contained
+`/usr/bin/ssh -G` fixture verifies the core short-`-F`/last-selector rules without
+connections or Match/exec directives; this test invocation is not provider
+execution. Protocol 3, cache identity, framing and worker deadlines are unchanged.
+
+## F7a: recent directories
+
+Directory recording is **off by default**. To opt in, set the top-level config:
+
+```toml
+record_directories = true
+
+[keybindings]
+# Optional; recent-directory has no default key.
+alt-d = "recent-directory"
+```
+
+At each primary prompt, the editor observes Zsh's logical PWD bytes. A changed,
+actually observed path is added to a separate recent-directory store; startup
+and enabling recording also observe the current path. This does not parse `cd`
+commands, infer visits from command history, traverse directories or canonicalize
+symlinks. A failed `cd` does not invent a visit. Changes made by a function are
+recorded at the next prompt; intermediate directories within one running command
+are not sampled.
+
+Invoke `recent-directory` through Alt-X or a configured binding. It starts only
+from an empty **primary** prompt; a nonempty draft or continuation is left intact
+with an explanation. Type a case-sensitive byte-substring query, move with
+arrows/Tab/Backtab, and press Enter to stage:
+
+```sh
+builtin cd -- <shell-quoted recorded path>
+```
+
+The picker does **not** execute the command. A second Enter submits it to Zsh.
+Escape/Ctrl-G restores the original buffer and cursor; selecting is one undoable
+edit. Literal spaces, apostrophes, Unicode, control/raw bytes and logical symlink
+paths are quoted without shell evaluation. Staging uses `builtin cd`, bypassing
+a function named `cd` while retaining Zsh's normal directory hooks and errors.
+Removed or inaccessible paths remain visible; only explicit submission asks Zsh
+to access them. Opening/filtering/selecting performs no stat on candidate paths.
+The picker snapshots the store on opening; reopen to see another session's visits.
+
+The private state is `$RZSH_STATE_DIR/recent-directories.json`, version 1, with
+newest-first raw byte arrays in `paths`. It is separate from command-affinity
+metadata. At most 500 unique byte paths are kept, further bounded by 4 MiB serialized
+state and 64 KiB per path. Recency is serialized update order under a lock, with no
+wall-clock ties or unstable per-query ranking. New data/lock files use mode 0600.
+Concurrent updates read/merge under the lock and replace the complete store
+atomically; readers see the old or new snapshot.
+The recording switch does not disable the existing command-affinity metadata.
+
+Recording is optional local metadata. Lock acquisition waits at most 25 ms;
+on contention, malformed state or another I/O failure the prompt remains usable.
+A failed observation can be retried at a later prompt if PWD is unchanged;
+transient visits may be missed after failures. Existing malformed data is not
+silently overwritten. Reads are bounded and reject symlink/non-regular state
+files. Atomic rename provides normal restart persistence, not an fsync-backed
+power-loss journal or a deadline for arbitrary blocked filesystems.
+
+Disabling recording preserves existing entries and leaves search usable.
+Inspect them with `rzsh-config directories list` (safe JSON byte arrays).
+Only `rzsh-config directories clear` explicitly clears the list; configuration
+reload/disablement is not a clear operation. `rzsh-config help` shows the recording
+setting and action. Optional recording failure does not change command status.
+
+`recent_directories_test` covers opt-in/out and clear, actual/function/failed
+visits, concurrent shells/restart, spaces/apostrophes/Unicode, a logical symlink,
+a removed path, cancellation, exact staged bytes, undo/redo and explicit submission
+against stock Zsh, plus malformed/locked/FIFO state and a 500-entry fixture.
+Raw invalid path bytes are also covered by Rust store/quoting tests.
+F7b insertion into an existing argument has its own action and rules below.
+
+## F7b: insert a recent-directory argument
+
+Use Alt-X → `recent-directory-insert` while editing a literal argument in a
+simple primary-prompt command. This action has **no default binding**. An optional
+binding in the existing `[keybindings]` table is:
+
+```toml
+alt-o = "recent-directory-insert"
+```
+
+The picker searches the same snapshot/store as F7a, with the same recency,
+substring matching and navigation. Selection inserts the chosen path using
+completion's whole-token byte replacement range, safely reconstructing quoting.
+Command bytes before and after that range are unchanged, and the cursor ends
+immediately after the inserted token. No trailing space is added.
+
+- Bare, single/double-quoted, mixed-quoted and escaped literal argument tokens
+  are supported, including an empty quoted argument. A whitespace slot between
+  arguments or after a command can insert a new argument without replacing text.
+- At a token's start/end, the token under that boundary is replaced, consistent
+  with completion. At a genuine whitespace slot, the replacement range is empty.
+  The command word itself cannot be replaced.
+- This is **whole argument** replacement, not a guess at an option's `=value` or
+  a comma-list component. For example, selecting within `--target=old` replaces
+  that entire token; use a separate value argument when retaining a flag matters.
+- Literal assignment prefixes and the existing recognized `env`/`sudo` wrappers
+  are supported. Wrapper command/value slots are not insertion arguments.
+  Wrapper assignments are not evaluated by the picker.
+- This first slice rejects a draft containing dynamic expansion, globs,
+  redirections, pipelines, comments, shell operators/grammar, unquoted newlines,
+  unfinished quoting/escapes, unquoted tilde/equals-command expansion or unknown
+  wrapper syntax. It also rejects continuation prompts. Rejection preserves the
+  full draft/cursor/undo state and explains the restriction rather than guessing.
+  Conservative rejection can include forms that Zsh would interpret literally.
+
+Enter in the picker only edits the argument: PWD and command status are not
+changed by selection. A later explicit submission executes the edited command
+normally under Zsh. Escape/Ctrl-G and no-match Enter restore the exact original
+draft/cursor without adding an undo step or changing redo history. A selection
+is one undoable edit; one Undo restores all replaced quoting, bytes and cursor,
+and Redo restores the insertion. Queries are separate from the draft.
+
+Stored raw bytes are quoted as data, including spaces, apostrophes, Unicode and
+terminal-control/invalid bytes. Candidate display escapes controls; neither
+selection nor filtering evaluates shell-looking path text. Removed/nonexistent
+paths remain insertable without candidate stat/traversal; the eventual command
+decides whether and how to access them.
+
+Insertion remains usable with recording disabled and does not record or clear
+visits itself. F7a's opt-in recording and explicit clear/privacy rules are
+unchanged. `rzsh-config bindings`/`help` expose both distinct actions.
+`directory_argument_test` checks whole-token byte preservation through exact
+submitted argv, cancellation/no-match/rejection, atomic undo/redo, snapshot/error
+handling, a 500-entry fixture, Unicode and hostile raw path bytes. F8b logical-line
+operations are described below; bookmarks and recursive project discovery remain
+separate work.
+
+## F8a: predictable multiline movement
+
+Up/Down and Ctrl-P/N move between **logical lines**, preserving the preferred
+display-cell column across consecutive vertical moves. A short or empty line
+clamps the cursor without losing that preference; the next longer line restores
+it. Soft-wrapped screen rows are not separate logical lines, and resizing does
+not change the preferred column. Columns start at the input text, excluding the
+prompt and continuation markers.
+
+Motion uses the same safe input display as rendering: wide/combining graphemes
+keep their cell widths; tabs remain the visible four-cell `\x09`, not tab stops;
+invalid bytes remain four-cell escapes such as `\xff`. A target inside a wide
+grapheme or escape clamps **before** it, never into a UTF-8 sequence. Grapheme
+widths remain natural widths even in a terminal too narrow to draw a wide glyph,
+where rendering already substitutes `?`.
+
+Horizontal movement (including Home/End or a no-op at a boundary), edits,
+undo/redo and replacing the buffer from history start a new column preference.
+Opening/cancelling an overlay without changing the draft preserves it.
+
+At the first/last logical line, ordinary Up/Down retain chronological history
+behavior: Up recalls an older command; Down goes forward or restores the saved
+draft. Recalled commands and restored drafts place the cursor at the end, as
+before. `previous-line` and `next-line` are also available in Alt-X and optional
+bindings. These pure line actions stop at the buffer boundaries and **never**
+recall history. They have no new default keys. For example:
+
+```toml
+[keybindings]
+alt-o = "previous-line"
+alt-j = "next-line"
+```
+
+`multiline_test` checks screen cells/cursors and the exact bytes delivered to Zsh,
+including short/empty lines, wide and combining Unicode, escaped tabs/invalid
+bytes, wrap/resize, history transitions, undo/redo and picker/custom bindings.
+Atomic line edits (F8b) have their own action set below; vi mode is not added.
+
+## F8b: atomic logical-line operations
+
+Five named actions are available through Alt-X and optional bindings, with
+**no default keys**. They edit the current draft only; they never submit it.
+They operate on newline-delimited logical lines, not soft-wrapped screen rows,
+and do not infer syntax, indentation or selections.
+
+| Action | Edit | Resulting cursor |
+|---|---|---|
+| `duplicate-line` | Copy the entire current line immediately below it | Follow the copy at the same byte offset |
+| `move-line-up` | Swap current line contents with the preceding line | Follow moved contents at the same byte offset |
+| `move-line-down` | Swap current line contents with the following line | Follow moved contents at the same byte offset |
+| `insert-line-above` | Add an empty logical line above | Column zero of the new empty line |
+| `insert-line-below` | Add an empty logical line below | Column zero of the new empty line |
+
+These actions include the full current line even when the cursor is in its
+middle. Newline ownership is explicit: a cursor **on** a newline belongs to the
+line before it; a cursor after it belongs to the next line. An empty draft is one
+empty line. A trailing newline creates an empty final logical line, which can be
+duplicated, moved or used as the insertion target like any other line.
+
+Duplicate and insert add exactly one newline. Duplicating an unterminated last
+line produces `original\ncopy`, with no trailing newline invented after the copy.
+Inserting below that last line creates an empty final line and therefore a
+trailing newline. Move swaps contents across the existing separator, preserving
+the number of newlines. Moving the empty final line of `a\n` upward yields `\na`;
+moving it back yields `a\n`. First-line up and last-line down are complete
+no-ops: no history recall, cursor movement, undo checkpoint, redo loss or preferred
+column reset. Moving equal-content adjacent lines still follows the logical line
+to the neighboring position and is an undoable operation.
+
+Successful edits reset the preferred vertical column. Existing grapheme-safe
+byte offsets travel with duplicated/moved contents, including wide/combining
+Unicode, joined emoji, tabs and invalid bytes. If an EOF line ending in raw CR
+is moved beside LF, forming a new CRLF grapheme, the cursor clamps before CR
+rather than inside that grapheme. Inserted empty lines are not auto-indented.
+
+Each successful operation is exactly **one undoable edit**, restoring the prior
+bytes and cursor with one Undo; Redo reapplies it. The earlier paste remains its
+own single undo step. Action/history overlay cancellation leaves the original
+draft, cursor and undo stack intact. Custom bindings are editing-only: overlay
+keys retain their own meanings, and running programs keep normal terminal input.
+
+Operations are literal source edits, including inside quoted strings and
+heredocs; they do not automatically repair delimiters or rewrite heredoc syntax.
+They may leave a draft syntactically incomplete. Only later explicit submission
+asks Zsh to parse/execute it, with the normal incomplete-input behavior.
+For example, in an existing `[keybindings]` table:
+
+```toml
+alt-d = "duplicate-line"
+alt-k = "move-line-up"
+alt-j = "move-line-down"
+alt-o = "insert-line-above"
+alt-u = "insert-line-below"
+```
+
+`line_operations_test` checks literal multiline bytes and executed stdout/status,
+post-operation cursor insertion, one-step undo/redo and paste undo, final/empty
+lines, raw bytes/Unicode, preferred-column reset, wrap/resize, no-history
+boundaries, overlay cancellation and unbound action discovery. Rust tests compare
+every grapheme boundary in a varied fixture set with an independent split/join
+oracle. `scripts/line_operations_bench.py` separately measures middle-of-buffer
+edits in a 64 KiB draft rather than conflating them with append-only input.
+Hosted/native-terminal acceptance remains separate; no vi mode is required.
 
 ## F2: actions and saved abbreviations
 
@@ -145,7 +567,12 @@ opening, a 10,000-entry search and explicit inspection through PTY output.
 scripts/bench.py retains general startup/editing/completion workload checks.
 These are not measurements of actual Ghostty/Kitty paint latency.
 
-Final automated validation: formatting, Clippy, optimized build and existing Rust
+F1–F4 validation on 2026-09-14: formatting, Clippy, optimized build and existing Rust
 tests pass; 70 integration cases pass with one APFS-specific skip. Thirty samples
 per performance fixture report zero failures. The 10k-entry history query is
 0.495 ms at p95; see PERFORMANCE.md for fixture definitions and limitations.
+
+F8a validation on 2026-11-05: formatting, Clippy, 22 Rust tests and fresh debug /
+release integration pass (108 cases plus one APFS-specific skip in each profile).
+The declared 64 KiB motion fixture meets its 16 ms p95 target; see PERFORMANCE.md
+and MILESTONES.md for evidence and remaining hosted/real-terminal gates.

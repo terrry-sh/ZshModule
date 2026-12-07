@@ -112,6 +112,15 @@ available to the running command. Host events still run between keys, with the
 current line mirrored before traps run. Appending at the end needs no scan to
 find the cursor's next grapheme boundary.
 
+Unbound logical-line duplicate/move/insert actions share byte-buffer primitives,
+not screen-row transformations. They edit whole newline-delimited contents with
+one checkpoint; swaps preserve separators and follow the same byte offset, while
+insertions create an empty line at column zero. Empty EOF lines are explicit,
+boundary move no-ops preserve stacks/preference and never recall history, and
+successful edits reset vertical column preference. New CRLF joins clamp cursor
+placement to a safe grapheme boundary. No operation submits input or infers
+indentation/shell grammar. See [F8b's rules](FEATURES.md#f8b-atomic-logical-line-operations).
+
 The first prompt is two lines, directory and Git context above an input marker.
 It adds nonzero status, duration of at least one second, root and SSH indicators.
 No special font is required. Dark/light palettes and an ASCII marker are
@@ -141,9 +150,11 @@ suggestions cannot reorder Up/Down navigation or invent history-search results.
 
 ## Asynchronous work and completion
 
-The worker speaks a versioned length-prefixed JSON protocol, capped at 2 MiB.
+The worker speaks protocol 3, length-prefixed JSON capped at 2 MiB.
 Requests include ID, working directory, input/cursor revision, command names,
-variable names, PATH and home. Responses carry replacement ranges, insertion
+variable names, PATH, home and a required validated disabled-provider policy.
+Older versions are rejected before decoding the changed fields or starting
+discovery. Responses carry replacement ranges, insertion
 bytes, labels, descriptions and candidate kinds. Selection replaces a token,
 using Zsh-safe quoting, rather than concatenating executable source.
 
@@ -178,11 +189,30 @@ recognition, Cargo package/bin/feature filtering and mid-command replacement.
 The [feature guide](FEATURES.md) records the supported matrix and limitations;
 SSH Match evaluation remains deferred. A 750 ms completion
 cache holds at most 32 entries and 4 MiB. Keys include directory, input/cursor,
-PATH, home and the shell symbol snapshot. It stores plain data across prompts,
+PATH, home, the shell symbol snapshot and canonical provider policy. A successful
+completion-policy reload clears cache; an active editor drops old completion
+requests/menus and provider-derived ghosts before polling replies. Git prompt
+discovery and ordinary history suggestions remain separate. It stores plain data across prompts,
 with no worker handle inherited across shell execution. The worker itself lives
 for one editor request (one prompt session). Cache expiry limits stale filesystem
 results; edits and request IDs still prevent applying a result to a different
 buffer. Provider stdout and protocol frames are capped at 2 MiB.
+
+Recent directories are separate from command history and command-affinity
+fingerprints. Opt-in primary-prompt PWD observations preserve logical bytes in a
+bounded 500-path/4-MiB store, merged under a short-budget lock and atomically
+replaced. Recording failure is optional metadata loss, never a prompt error.
+The action snapshots that store without traversing/statting candidate paths;
+selection stages quoted `builtin cd --` from an empty draft and never executes
+it. Explicit submission returns control to Zsh for hooks, permissions and errors.
+See [F7a](FEATURES.md#f7a-recent-directories) for persistence, clear and privacy rules.
+The separate `recent-directory-insert` action reuses that picker with an immutable
+draft and completion-derived whole-argument range. A conservative lexical check
+rejects dynamic/ambiguous grammar rather than evaluating it. Acceptance uses one
+buffer replacement with shell-quoted bytes; cancellation/no-match return the full
+original buffer, including cursor and undo/redo state. No picker operation submits
+input or stats candidate directories. See [F7b](FEATURES.md#f7b-insert-a-recent-directory-argument)
+for supported literal contexts and whole-token versus option-value semantics.
 
 ## Configuration, build and rollout
 
@@ -203,6 +233,17 @@ The build uses upstream release commit
 Cargo's lockfile. The native build snapshot is under target and the submodule
 stays pristine. Rust-source changes are tracked by Cargo, not encoded into the
 native snapshot directory name; the build ID is not a complete binary digest.
+
+M8a's local packager uses M7.2's frozen-source/isolated-build flow rather than
+relabeling existing target outputs. The portable manifest binds complete source
+and toolchain/build provenance to all shipped file hashes/modes and system-library
+requirements. The bootstrap verifies consistency before launching matching
+components; it is not an authentication/signing mechanism. A macOS executable-
+relative module-path hook handles stock/noninteractive startup without importing
+environment MODULE_PATH or using build-directory paths. The hook is limited to
+the packaged libexec/zsh layout and disabled for elevated execution; native paths
+are metafied before entering Zsh parameters. See [local bundles](BUNDLES.md).
+No publication, account-shell change, installation or rollback is implied.
 
 Milestones are gated by evidence, particularly M1. The validation stack is Rust
 unit/property checks, ABI lifecycle tests, parser differential/side-effect tests,

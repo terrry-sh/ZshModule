@@ -115,40 +115,6 @@ fn prompt(cwd: &[u8], home: &[u8], git: &str, status: i32, duration: f64) -> Str
     }
     out
 }
-fn vertical(b: &mut Buffer, up: bool) -> bool {
-    let start = b.bytes[..b.cursor]
-        .iter()
-        .rposition(|&c| c == b'\n')
-        .map_or(0, |i| i + 1);
-    let offset = b.cursor - start;
-    if up && start > 0 {
-        let previous = b.bytes[..start - 1]
-            .iter()
-            .rposition(|&c| c == b'\n')
-            .map_or(0, |i| i + 1);
-        b.cursor = (previous + offset).min(start - 1);
-    } else if !up {
-        if let Some(end) = b.bytes[b.cursor..].iter().position(|&c| c == b'\n') {
-            let next = b.cursor + end + 1;
-            let stop = b.bytes[next..]
-                .iter()
-                .position(|&c| c == b'\n')
-                .map_or(b.bytes.len(), |i| next + i);
-            b.cursor = (next + offset).min(stop)
-        } else {
-            return false;
-        }
-    } else {
-        return false;
-    }
-    b.cursor = b
-        .boundaries()
-        .into_iter()
-        .rev()
-        .find(|&n| n <= b.cursor)
-        .unwrap_or(0);
-    true
-}
 fn normalize_paste(bytes: &[u8]) -> Vec<u8> {
     bytes
         .iter()
@@ -163,12 +129,15 @@ fn normalize_paste(bytes: &[u8]) -> Vec<u8> {
         .collect()
 }
 pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) -> ReadResult {
-    let cfg = config::current();
+    let mut cfg = config::current();
     let bindings = crate::actions::bindings(&cfg.keybindings).expect("validated configuration");
     let Ok(mut tty) = Terminal::new(fd) else {
         return ReadResult::Eof;
     };
     let cwd = host.value(0, 0);
+    if context == 0 {
+        crate::recent_directories::observe(&cwd, cfg.record_directories);
+    }
     let home = host.value(1, 0);
     let duration = String::from_utf8_lossy(&host.value(3, 0))
         .parse::<f64>()
@@ -179,7 +148,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     let mut worker = Client::default();
     let mut id = 1u64;
     let mut pending: Option<(u64, Vec<u8>, usize, &str)> = None;
-    let request = |id, kind: &str, b: &Buffer| Request {
+    let request = |id, kind: &str, b: &Buffer, disabled: &[crate::providers::Provider]| Request {
         version: crate::protocol::VERSION,
         id,
         kind: kind.into(),
@@ -190,12 +159,17 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         variables: variables.clone(),
         path: path.clone(),
         home: home.clone(),
+        disabled_completion_providers: disabled.to_vec(),
     };
     let mut render = Renderer::default();
     let mut b = Buffer::default();
     let mut kill = Vec::new();
     let mut git = String::new();
-    if context == 0 && worker.request(&request(id, "git", &b)).is_ok() {
+    if context == 0
+        && worker
+            .request(&request(id, "git", &b, &cfg.disabled_completion_providers))
+            .is_ok()
+    {
         pending = Some((id, vec![], 0, "git"));
     }
     let mut history = if flags & 1 != 0 {
@@ -212,6 +186,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     let mut hist_index = None;
     let mut scratch = Vec::new();
     let mut search: Option<crate::history_picker::Picker> = None;
+    let mut directories: Option<crate::recent_directories::Picker> = None;
     let mut menu: Vec<Candidate> = vec![];
     let mut action_menu = false;
     let mut filter = String::new();
@@ -244,6 +219,27 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             host.line(&b.bytes, b.cursor);
         }
         let events = host.events();
+        let (completions, disabled) = config::completion_policy();
+        if completions != cfg.completions || disabled != cfg.disabled_completion_providers {
+            // A reload can run inside a host trap while this editor is active.
+            // Retire old discovery before polling it or displaying its results.
+            if pending.as_ref().is_some_and(|p| p.3 != "git") {
+                worker.cancel();
+                pending = None;
+            }
+            if !action_menu {
+                menu.clear();
+                filter.clear();
+                selected = 0;
+                notice.clear();
+            }
+            suggestion_history = history.clone();
+            crate::history::rank(&mut suggestion_history, &cwd);
+            auto_requested.clear();
+            cfg.disabled_completion_providers = disabled;
+            cfg.completions = completions;
+            dirty = true;
+        }
         if events & 12 != 0 {
             render.finish(&tty);
             return ReadResult::Cancel;
@@ -317,11 +313,12 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 dirty = true;
             }
         }
-        let ghost = if cfg.suggestions && search.is_none() && menu.is_empty() {
-            suggestion(&b, &suggestion_history)
-        } else {
-            &[]
-        };
+        let ghost =
+            if cfg.suggestions && search.is_none() && directories.is_none() && menu.is_empty() {
+                suggestion(&b, &suggestion_history)
+            } else {
+                &[]
+            };
         if cfg.suggestions
             && cfg.completions
             && ghost.is_empty()
@@ -330,12 +327,21 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             && !worker.busy()
             && menu.is_empty()
             && search.is_none()
+            && directories.is_none()
             && edit_time.elapsed() > Duration::from_millis(150)
             && auto_requested != b.bytes
         {
             auto_requested = b.bytes.clone();
             id += 1;
-            if worker.request(&request(id, "complete", &b)).is_ok() {
+            if worker
+                .request(&request(
+                    id,
+                    "complete",
+                    &b,
+                    &cfg.disabled_completion_providers,
+                ))
+                .is_ok()
+            {
                 pending = Some((id, b.bytes.clone(), b.cursor, "suggest"));
             }
         }
@@ -344,6 +350,12 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             && (!tty.input_waiting() || painted.elapsed() >= Duration::from_millis(8))
         {
             picker.refresh(&history, &affinity, None);
+        }
+        if let Some(picker) = directories.as_mut()
+            && picker.dirty
+            && (!tty.input_waiting() || painted.elapsed() >= Duration::from_millis(8))
+        {
+            picker.refresh();
         }
         let choices: Vec<usize> = menu
             .iter()
@@ -360,7 +372,9 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             selected = 0
         }
         let mut rows = vec![];
-        if let Some(picker) = &search {
+        if let Some(picker) = &directories {
+            rows = picker.rows();
+        } else if let Some(picker) = &search {
             rows = picker.rows(&history);
         } else if !menu.is_empty() {
             rows.push(format!(
@@ -428,7 +442,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         }
         let mut key = match tty.key() {
             Ok(Some(k)) => {
-                if search.is_none() && menu.is_empty() {
+                if search.is_none() && directories.is_none() && menu.is_empty() {
                     crate::actions::remap(k, &bindings)
                 } else {
                     k
@@ -440,6 +454,41 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         dirty = true;
         if menu.is_empty() {
             notice.clear();
+        }
+        if let Some(picker) = directories.as_mut() {
+            if picker.dirty && !matches!(key, Key::Text(_) | Key::Paste(_) | Key::Ctrl(8)) {
+                picker.refresh();
+            }
+            match key {
+                Key::Escape | Key::Ctrl(7) => {
+                    b = picker.draft.clone();
+                    directories = None;
+                    continue;
+                }
+                Key::Enter => {
+                    b = picker.accept();
+                    directories = None;
+                    hist_index = None;
+                    continue;
+                }
+                Key::Text(text) | Key::Paste(text) => picker.query.insert(&normalize_paste(&text)),
+                Key::Ctrl(8) => picker.query.backspace(),
+                Key::Down | Key::Tab => {
+                    picker.move_by(true);
+                    continue;
+                }
+                Key::Up | Key::BackTab => {
+                    picker.move_by(false);
+                    continue;
+                }
+                Key::Ctrl(3) => {
+                    render.finish(&tty);
+                    return ReadResult::Cancel;
+                }
+                _ => continue,
+            }
+            picker.dirty = true;
+            continue;
         }
         if let Some(picker) = search.as_mut() {
             // Coalesce a queued query burst, but resolve it before any action
@@ -555,6 +604,46 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         }
         let old_bytes = b.bytes.clone();
         match key {
+            Key::RecentDirectory | Key::RecentDirectoryInsert => {
+                let insertion = if key == Key::RecentDirectoryInsert {
+                    let range = (context == 0)
+                        .then(|| {
+                            crate::completion_context::literal_argument_range(&request(
+                                0,
+                                "complete",
+                                &b,
+                                &cfg.disabled_completion_providers,
+                            ))
+                        })
+                        .flatten();
+                    let Some(range) = range else {
+                        notice = "Recent directory insertion needs a literal argument in a simple primary-prompt command; draft preserved.".into();
+                        continue;
+                    };
+                    Some(range)
+                } else if context != 0 || !b.bytes.is_empty() {
+                    notice =
+                        "Recent directories starts from an empty primary prompt; draft preserved."
+                            .into();
+                    continue;
+                } else {
+                    None
+                };
+                worker.cancel();
+                pending = None;
+                menu.clear();
+                action_menu = false;
+                match crate::recent_directories::paths() {
+                    Ok(paths) => {
+                        directories = Some(if let Some(range) = insertion {
+                            crate::recent_directories::Picker::for_argument(&b, paths, range)
+                        } else {
+                            crate::recent_directories::Picker::new(&b, paths)
+                        });
+                    }
+                    Err(error) => notice = format!("Recent directories unavailable: {error}"),
+                }
+            }
             Key::Alt(b'i') => {
                 // Deliberate, synchronous host callback. Idle inspection remains
                 // disabled until measured; the parser never runs in a worker.
@@ -661,6 +750,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 }
             }
             Key::Home | Key::Ctrl(1) => {
+                b.reset_column();
                 b.cursor = b.bytes[..b.cursor]
                     .iter()
                     .rposition(|&c| c == b'\n')
@@ -668,6 +758,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             }
             Key::Ctrl(5) if !ghost.is_empty() => b.insert(ghost),
             Key::End | Key::Ctrl(5) => {
+                b.reset_column();
                 b.cursor = b.bytes[b.cursor..]
                     .iter()
                     .position(|&c| c == b'\n')
@@ -716,7 +807,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 render.forget()
             }
             Key::Up | Key::Ctrl(16) => {
-                if !vertical(&mut b, true) && !history.is_empty() {
+                if !b.vertical(true) && !history.is_empty() {
                     if hist_index.is_none() {
                         scratch = b.bytes.clone()
                     }
@@ -726,7 +817,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 }
             }
             Key::Down | Key::Ctrl(14) => {
-                if !vertical(&mut b, false)
+                if !b.vertical(false)
                     && let Some(i) = hist_index
                 {
                     if i == 0 {
@@ -737,6 +828,25 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                         b.set(history[i - 1].clone())
                     }
                 }
+            }
+            Key::PreviousLine => {
+                b.vertical(true);
+            }
+            Key::NextLine => {
+                b.vertical(false);
+            }
+            Key::DuplicateLine => {
+                b.duplicate_line();
+                hist_index = None;
+            }
+            Key::MoveLineUp | Key::MoveLineDown => {
+                if b.move_line(key == Key::MoveLineUp) {
+                    hist_index = None;
+                }
+            }
+            Key::InsertLineAbove | Key::InsertLineBelow => {
+                b.insert_line(key == Key::InsertLineAbove);
+                hist_index = None;
             }
             Key::Ctrl(18) => {
                 worker.cancel();
@@ -759,7 +869,10 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 id += 1;
                 pending = None;
                 if worker
-                    .request_with_refresh(&request(id, "complete", &b), key == Key::CompleteRefresh)
+                    .request_with_refresh(
+                        &request(id, "complete", &b, &cfg.disabled_completion_providers),
+                        key == Key::CompleteRefresh,
+                    )
                     .is_ok()
                 {
                     pending = Some((id, b.bytes.clone(), b.cursor, "complete"));

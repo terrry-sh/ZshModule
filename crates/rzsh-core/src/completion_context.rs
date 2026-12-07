@@ -13,31 +13,344 @@ pub enum Value {
     Opaque,
 }
 
+/// One declaration supplies both name candidates and the following value role.
+/// Empty scopes mean all subcommands (used for the existing Cargo/SSH subset);
+/// a scope of "" means before a subcommand, not an arbitrary Git subcommand.
+pub struct OptionSpec {
+    pub command: &'static [u8],
+    pub scopes: &'static [&'static str],
+    pub names: &'static [&'static str],
+    pub value: Option<Value>,
+    pub description: &'static str,
+}
+
+macro_rules! spec {
+    ($command:literal, $scopes:expr, $names:expr, $value:expr, $description:literal) => {
+        OptionSpec {
+            command: $command,
+            scopes: $scopes,
+            names: $names,
+            value: $value,
+            description: $description,
+        }
+    };
+}
+
+use Value::*;
+const OPTIONS: &[OptionSpec] = &[
+    spec!(
+        b"git",
+        &[""],
+        &["-C"],
+        Some(Directory),
+        "Repository directory"
+    ),
+    spec!(
+        b"git",
+        &[""],
+        &["--git-dir"],
+        Some(Directory),
+        "Git directory"
+    ),
+    spec!(
+        b"git",
+        &[""],
+        &["--work-tree"],
+        Some(Directory),
+        "Working tree"
+    ),
+    spec!(
+        b"git",
+        &[""],
+        &["-c"],
+        Some(Opaque),
+        "Configuration override"
+    ),
+    spec!(b"git", &[""], &["--version"], None, "Version"),
+    spec!(b"git", &[""], &["--no-pager"], None, "Disable pager"),
+    spec!(
+        b"git",
+        &[
+            "", "restore", "rebase", "branch", "commit", "tag", "switch", "checkout", "merge",
+            "log", "diff", "push", "pull", "fetch", "remote", "add", "status"
+        ],
+        &["--help"],
+        None,
+        "Command help"
+    ),
+    spec!(
+        b"git",
+        &["restore"],
+        &["--source", "-s"],
+        Some(Ref),
+        "Restore source reference"
+    ),
+    spec!(
+        b"git",
+        &["restore"],
+        &["--staged", "-S"],
+        None,
+        "Restore index"
+    ),
+    spec!(
+        b"git",
+        &["restore"],
+        &["--worktree", "-W"],
+        None,
+        "Restore working tree"
+    ),
+    spec!(
+        b"git",
+        &["restore"],
+        &["--ours"],
+        None,
+        "Use our unmerged version"
+    ),
+    spec!(
+        b"git",
+        &["restore"],
+        &["--theirs"],
+        None,
+        "Use their unmerged version"
+    ),
+    spec!(
+        b"git",
+        &["restore"],
+        &["--patch", "-p"],
+        None,
+        "Select changes interactively"
+    ),
+    spec!(
+        b"git",
+        &["restore", "rebase", "branch", "commit"],
+        &["--quiet", "-q"],
+        None,
+        "Quiet output"
+    ),
+    spec!(
+        b"git",
+        &["rebase", "branch", "commit"],
+        &["--verbose", "-v"],
+        None,
+        "Verbose output"
+    ),
+    spec!(
+        b"git",
+        &["rebase"],
+        &["--onto"],
+        Some(Ref),
+        "New base reference"
+    ),
+    spec!(
+        b"git",
+        &["rebase"],
+        &["--interactive", "-i"],
+        None,
+        "Interactive rebase"
+    ),
+    spec!(
+        b"git",
+        &["rebase"],
+        &["--continue"],
+        None,
+        "Continue rebase"
+    ),
+    spec!(b"git", &["rebase"], &["--abort"], None, "Abort rebase"),
+    spec!(
+        b"git",
+        &["rebase"],
+        &["--skip"],
+        None,
+        "Skip current commit"
+    ),
+    spec!(
+        b"git",
+        &["rebase"],
+        &["--quit"],
+        None,
+        "Stop without resetting"
+    ),
+    spec!(
+        b"git",
+        &["rebase"],
+        &["--rebase-merges"],
+        None,
+        "Recreate merges"
+    ),
+    spec!(
+        b"git",
+        &["branch"],
+        &["--set-upstream-to", "-u"],
+        Some(Ref),
+        "Set upstream reference"
+    ),
+    spec!(
+        b"git",
+        &["branch"],
+        &["--unset-upstream"],
+        None,
+        "Remove upstream"
+    ),
+    spec!(
+        b"git",
+        &["branch"],
+        &["--delete", "-d", "-D"],
+        None,
+        "Delete branch"
+    ),
+    spec!(
+        b"git",
+        &["branch"],
+        &["--move", "-m", "-M"],
+        None,
+        "Rename branch"
+    ),
+    spec!(
+        b"git",
+        &["branch"],
+        &["--copy", "-c", "-C"],
+        None,
+        "Copy branch"
+    ),
+    spec!(
+        b"git",
+        &["branch"],
+        &["--list", "-l"],
+        None,
+        "List branches"
+    ),
+    spec!(
+        b"git",
+        &["commit", "tag"],
+        &["--message", "-m"],
+        Some(Opaque),
+        "Commit or tag message"
+    ),
+    spec!(
+        b"git",
+        &["commit"],
+        &["--author"],
+        Some(Opaque),
+        "Override author"
+    ),
+    spec!(b"git", &["commit"], &["--amend"], None, "Amend last commit"),
+    spec!(
+        b"git",
+        &["commit"],
+        &["--all"],
+        None,
+        "Stage modified tracked files"
+    ),
+    spec!(
+        b"git",
+        &["log", "branch", "tag"],
+        &["--format"],
+        Some(Opaque),
+        "Output format"
+    ),
+    spec!(
+        b"cargo",
+        &[],
+        &["--package", "-p"],
+        Some(Package),
+        "Select package"
+    ),
+    spec!(
+        b"cargo",
+        &[],
+        &["--exclude"],
+        Some(Package),
+        "Exclude package"
+    ),
+    spec!(b"cargo", &[], &["--bin"], Some(Binary), "Select binary"),
+    spec!(
+        b"cargo",
+        &[],
+        &["--features", "-F"],
+        Some(Features),
+        "Enable features"
+    ),
+    spec!(
+        b"cargo",
+        &[],
+        &["--manifest-path"],
+        Some(File),
+        "Manifest file"
+    ),
+    spec!(
+        b"cargo",
+        &[],
+        &["--target-dir"],
+        Some(Directory),
+        "Build output directory"
+    ),
+    spec!(
+        b"cargo",
+        &[],
+        &["--target"],
+        Some(Opaque),
+        "Compilation target"
+    ),
+    spec!(b"cargo", &[], &["--profile"], Some(Opaque), "Build profile"),
+    spec!(
+        b"cargo",
+        &[],
+        &["--jobs", "-j"],
+        Some(Opaque),
+        "Parallel jobs"
+    ),
+    spec!(b"cargo", &[], &["--color"], Some(Opaque), "Color mode"),
+    spec!(
+        b"cargo",
+        &[],
+        &["--config"],
+        Some(Opaque),
+        "Configuration override"
+    ),
+    spec!(b"cargo", &[], &["--release"], None, "Release profile"),
+    spec!(
+        b"cargo",
+        &[],
+        &["--workspace"],
+        None,
+        "All workspace members"
+    ),
+    spec!(b"cargo", &[], &["--all-features"], None, "All features"),
+    spec!(
+        b"cargo",
+        &[],
+        &["--no-default-features"],
+        None,
+        "Disable default features"
+    ),
+    spec!(b"cargo", &[], &["--help"], None, "Help"),
+    spec!(b"ssh", &[], &["-i"], Some(File), "Identity file"),
+    spec!(b"ssh", &[], &["-F"], Some(File), "Configuration file"),
+    spec!(b"ssh", &[], &["-J"], Some(Host), "Jump host"),
+    spec!(b"ssh", &[], &["-p"], Some(Opaque), "Port"),
+    spec!(b"ssh", &[], &["-l"], Some(Opaque), "Login name"),
+    spec!(b"ssh", &[], &["-L"], Some(Opaque), "Local forwarding"),
+    spec!(b"ssh", &[], &["-R"], Some(Opaque), "Remote forwarding"),
+    spec!(b"ssh", &[], &["-D"], Some(Opaque), "Dynamic forwarding"),
+    spec!(b"ssh", &[], &["-o"], Some(Opaque), "SSH option"),
+    spec!(b"ssh", &[], &["-v"], None, "Verbose"),
+];
+
+pub fn options(command: &[u8], subcommand: &[u8]) -> impl Iterator<Item = &'static OptionSpec> {
+    OPTIONS.iter().filter(move |spec| {
+        spec.command == command
+            && (spec.scopes.is_empty()
+                || spec
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.as_bytes() == subcommand))
+    })
+}
+
 pub fn option(command: &[u8], subcommand: &[u8], name: &[u8]) -> Option<Value> {
-    use Value::*;
-    match (command, name) {
-        (b"git", b"-C" | b"--git-dir" | b"--work-tree") => Some(Directory),
-        (b"git", b"--source" | b"-s") if subcommand == b"restore" => Some(Ref),
-        (b"git", b"--onto") if subcommand == b"rebase" => Some(Ref),
-        (b"git", b"--set-upstream-to" | b"-u") if subcommand == b"branch" => Some(Ref),
-        (b"git", b"-m" | b"--message" | b"--author")
-            if matches!(subcommand, b"commit" | b"tag") =>
-        {
-            Some(Opaque)
-        }
-        (b"git", b"-c" | b"--format") => Some(Opaque),
-        (b"cargo", b"--package" | b"-p" | b"--exclude") => Some(Package),
-        (b"cargo", b"--bin") => Some(Binary),
-        (b"cargo", b"--features" | b"-F") => Some(Features),
-        (b"cargo", b"--manifest-path") | (b"ssh", b"-i" | b"-F") => Some(File),
-        (b"cargo", b"--target-dir") => Some(Directory),
-        (b"cargo", b"--target" | b"--profile" | b"--jobs" | b"-j" | b"--color" | b"--config") => {
-            Some(Opaque)
-        }
-        (b"ssh", b"-J") => Some(Host),
-        (b"ssh", b"-p" | b"-l" | b"-L" | b"-R" | b"-D" | b"-o") => Some(Opaque),
-        _ => None,
-    }
+    options(command, subcommand)
+        .find(|spec| spec.names.iter().any(|alias| alias.as_bytes() == name))
+        .and_then(|spec| spec.value)
 }
 
 pub struct Context {
@@ -53,6 +366,8 @@ pub struct Context {
     pub value: Option<Value>,
     pub options_ended: bool,
     pub unsafe_context: bool,
+    pub used_features: Vec<Vec<u8>>,
+    pub ssh_config: crate::ssh_config::ConfigFile,
 }
 
 fn assignment(word: &[u8]) -> bool {
@@ -128,6 +443,90 @@ impl SplitByte for [u8] {
         self.iter()
             .position(|&b| b == needle)
             .map_or((self, None), |i| (&self[..i], Some(&self[i + 1..])))
+    }
+}
+
+fn ssh_file(
+    r: &Request,
+    token: &syntax::Token,
+    value: &[u8],
+    attached: bool,
+) -> crate::ssh_config::ConfigFile {
+    use crate::ssh_config::ConfigFile;
+    if token.dynamic || value.is_empty() {
+        return ConfigFile::Unsupported;
+    }
+    if value == b"none" {
+        return ConfigFile::Disabled;
+    }
+    let raw = &r.line[token.start..token.end];
+    if !attached && raw.starts_with(b"~/") {
+        return ConfigFile::File([&r.home[..], &value[1..]].concat());
+    }
+    if !attached && raw.starts_with(b"~") {
+        // Do not consult account databases to guess ~other-user expansion.
+        return ConfigFile::Unsupported;
+    }
+    ConfigFile::File(value.to_vec())
+}
+
+/// Parse literal -F choices in source order, including options immediately after
+/// the destination, but never options belonging to the remote command.
+fn ssh_config(
+    r: &Request,
+    command: &syntax::Token,
+    tokens: &[syntax::Token],
+) -> crate::ssh_config::ConfigFile {
+    use crate::ssh_config::ConfigFile;
+    let mut config = ConfigFile::Default;
+    let mut pending: Option<Vec<u8>> = None;
+    let mut destination = false;
+    let mut ended = false;
+    let mut redirect = false;
+    for token in tokens.iter().filter(|token| token.start > command.start) {
+        if token.command || token.kind >= 4 {
+            break;
+        }
+        if token.kind == 3 {
+            if token.value.first().is_some_and(|byte| b"<>".contains(byte)) {
+                redirect = true;
+                continue;
+            }
+            break;
+        }
+        if redirect {
+            redirect = false;
+            continue;
+        }
+        if let Some(name) = pending.take() {
+            if name == b"-F" {
+                config = ssh_file(r, token, &token.value, false);
+            }
+        } else if !ended && token.value == b"--" {
+            ended = true;
+        } else if !ended && token.value.starts_with(b"-") && token.value.len() > 1 {
+            if let Some(file) = token
+                .value
+                .strip_prefix(b"-F")
+                .filter(|file| !file.is_empty())
+            {
+                config = ssh_file(r, token, file, true);
+            } else {
+                let (name, inline) = token.value.split_once_byte(b'=');
+                if option(b"ssh", b"", name).is_some() && inline.is_none() {
+                    pending = Some(name.to_vec());
+                }
+            }
+        } else if destination {
+            break;
+        } else {
+            destination = true;
+        }
+    }
+    if pending.as_deref() == Some(b"-F") {
+        ConfigFile::Unsupported
+    } else {
+        config
     }
 }
 
@@ -211,6 +610,8 @@ pub fn context(r: &Request) -> Context {
         value: None,
         options_ended: false,
         unsafe_context,
+        used_features: vec![],
+        ssh_config: crate::ssh_config::ConfigFile::Default,
     };
     let cmd = c.words.first().map(Vec::as_slice).unwrap_or(b"");
     let mut pending: Option<Vec<u8>> = None;
@@ -240,6 +641,18 @@ pub fn context(r: &Request) -> Context {
     }
     let sub = c.positionals.first().map(Vec::as_slice).unwrap_or(b"");
     c.value = pending.as_deref().and_then(|name| option(cmd, sub, name));
+    if cmd == b"ssh"
+        && c.value.is_none()
+        && !c.options_ended
+        && c.prefix.starts_with(b"-F")
+        && c.prefix.len() > 2
+    {
+        // SSH short-option arguments are attached verbatim: -F=file selects
+        // "=file", not "file". File completion must use that same prefix.
+        c.value = Some(Value::File);
+        c.head = b"-F".to_vec();
+        c.prefix.drain(..2);
+    }
     // Later options constrain candidates too, without changing the active role.
     // Stop at shell operators; neither another command nor a redirect is an
     // argument to this command. Dynamic values are never passed to providers.
@@ -279,12 +692,39 @@ pub fn context(r: &Request) -> Context {
     if redirection {
         c.value = Some(Value::File);
     }
+    if c.value.is_none()
+        && !c.options_ended
+        && c.prefix.starts_with(b"-")
+        && let Some(token) = full
+        && let Some(at) = token.value.iter().position(|&b| b == b'=')
+        && at >= c.prefix.len()
+    {
+        // Editing an option name before an existing =value replaces the name,
+        // not the literal value. Quotes are reconstructed for the whole token.
+        c.tail = token.value[at..].to_vec();
+    }
     if c.value == Some(Value::Features) {
+        for (name, value) in &c.values {
+            if option(cmd, sub, name) == Some(Value::Features) {
+                c.used_features.extend(
+                    value
+                        .split(|&byte| byte == b',')
+                        .filter(|part| !part.is_empty())
+                        .map(Vec::from),
+                );
+            }
+        }
         let split = c
             .prefix
             .iter()
             .rposition(|&b| b == b',')
             .map_or(0, |i| i + 1);
+        c.used_features.extend(
+            c.prefix[..split]
+                .split(|&byte| byte == b',')
+                .filter(|part| !part.is_empty())
+                .map(Vec::from),
+        );
         c.head.extend_from_slice(&c.prefix[..split]);
         c.prefix.drain(..split);
         if let Some(t) = full {
@@ -295,8 +735,287 @@ pub fn context(r: &Request) -> Context {
                 .and_then(|s| s.iter().position(|&b| b == b','))
             {
                 c.tail = t.value[consumed + at..].to_vec();
+                c.used_features.extend(
+                    c.tail
+                        .split(|&byte| byte == b',')
+                        .filter(|part| !part.is_empty())
+                        .map(Vec::from),
+                );
             }
         }
     }
+    if cmd == b"ssh"
+        && let Some(command) = prior.get(offset.unwrap_or(0))
+    {
+        c.ssh_config = ssh_config(r, command, &all);
+    }
     c
+}
+
+/// A deliberately narrow subset of completion ranges for whole-argument edits.
+/// Unlike ordinary completion, do not attempt recovery inside dynamic input,
+/// shell grammar, redirects, comments, or unfinished quoting.
+pub fn literal_argument_range(r: &Request) -> Option<std::ops::Range<usize>> {
+    if r.cursor > r.line.len() || r.line.contains(&0) {
+        return None;
+    }
+    let tokens = syntax::tokens(&r.line);
+    if tokens.iter().any(|token| token.kind >= 3 || token.dynamic) {
+        return None;
+    }
+    let mut quote = 0;
+    let mut escaped = false;
+    for &byte in &r.line {
+        if escaped {
+            if byte == b'\n' || byte == b'\r' {
+                return None;
+            }
+            escaped = false;
+        } else if byte == b'\\' && quote != b'\'' {
+            escaped = true;
+        } else if quote == b'\'' {
+            if byte == b'\'' {
+                quote = 0;
+            }
+        } else if byte == b'"' {
+            quote = if quote == b'"' { 0 } else { b'"' };
+        } else if quote == 0 && byte == b'\'' {
+            quote = b'\'';
+        } else if byte == 0 || byte == b'!' || (quote == 0 && b"\n\r~^#".contains(&byte)) {
+            return None;
+        }
+    }
+    if quote != 0 || escaped || tokens.iter().any(|token| r.line[token.start] == b'=') {
+        return None;
+    }
+    let c = context(r);
+    let command = c.words.first()?.as_slice();
+    // These are shell grammar/command modifiers, not an ordinary executable
+    // followed by literal arguments. Recognized env/sudo wrappers are already
+    // unwrapped by context(); their executable/value slots are not arguments.
+    if c.command
+        || c.unsafe_context
+        || matches!(
+            command,
+            b"if"
+                | b"then"
+                | b"else"
+                | b"elif"
+                | b"fi"
+                | b"for"
+                | b"foreach"
+                | b"while"
+                | b"until"
+                | b"repeat"
+                | b"do"
+                | b"done"
+                | b"end"
+                | b"case"
+                | b"esac"
+                | b"select"
+                | b"function"
+                | b"time"
+                | b"coproc"
+                | b"noglob"
+                | b"nocorrect"
+                | b"exec"
+                | b"command"
+                | b"builtin"
+        )
+    {
+        return None;
+    }
+    Some(c.start..c.end)
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    fn marked_request(source: &str) -> Request {
+        Request {
+            version: crate::protocol::VERSION,
+            id: 1,
+            kind: "complete".into(),
+            cwd: b"/work".to_vec(),
+            home: b"/home".to_vec(),
+            cursor: source.find("<CURSOR>").unwrap(),
+            line: source.replace("<CURSOR>", "").into_bytes(),
+            commands: vec![],
+            variables: vec![],
+            path: vec![],
+            disabled_completion_providers: vec![],
+        }
+    }
+
+    #[test]
+    fn literal_argument_ranges_share_completion_whole_token_boundaries() {
+        for (source, token) in [
+            ("save before OL<CURSOR>D tail", "OLD"),
+            ("save before \"OL<CURSOR>D space\" tail", "\"OLD space\""),
+            ("save before 'OL<CURSOR>D' tail", "'OLD'"),
+            (
+                "save before mixed'OL<CURSOR>D'token tail",
+                "mixed'OLD'token",
+            ),
+            ("save before old\\ s<CURSOR>pace tail", "old\\ space"),
+            ("save before <CURSOR> tail", ""),
+            ("save <CURSOR>OLD tail", "OLD"),
+            ("save OLD<CURSOR> tail", "OLD"),
+            ("save <CURSOR>", ""),
+            ("MODE=ok env -i sudo -n save OL<CURSOR>D tail", "OLD"),
+            ("save --target=OL<CURSOR>D tail", "--target=OLD"),
+            ("save 界 'lité<CURSOR>ral' tail", "'litéral'"),
+        ] {
+            let r = marked_request(source);
+            let start = if token.is_empty() {
+                r.cursor
+            } else {
+                r.line
+                    .windows(token.len())
+                    .position(|part| part == token.as_bytes())
+                    .unwrap()
+            };
+            let range = literal_argument_range(&r).unwrap_or_else(|| panic!("{source}"));
+            assert_eq!(range, start..start + token.len(), "{source}");
+            let c = context(&r);
+            assert_eq!(range, c.start..c.end, "{source}");
+        }
+    }
+
+    #[test]
+    fn literal_argument_rejects_dynamic_grammar_and_incomplete_drafts() {
+        for source in [
+            "<CURSOR>",
+            "sa<CURSOR>ve tail",
+            "MODE=va<CURSOR>l save tail",
+            "save $HO<CURSOR>ME tail",
+            "save OL<CURSOR>D $HOME",
+            "save OL<CURSOR>D $(touch NEVER)",
+            "save $(touch NEVER) OL<CURSOR>D",
+            "save *.r<CURSOR>s tail",
+            "save {a,b}<CURSOR> tail",
+            "save ~/OL<CURSOR>D tail",
+            "save =ls OL<CURSOR>D",
+            "save ^OL<CURSOR>D tail",
+            "save OL<CURSOR>D# tail",
+            "save !OLD<CURSOR> tail",
+            "save \"!OLD<CURSOR>\" tail",
+            "save 'OL<CURSOR>D tail",
+            "save \"OL<CURSOR>D tail",
+            "save OL<CURSOR>D tail\\",
+            "save OL<CURSOR>D \\\n tail",
+            "save OL<CURSOR>D\nsave next",
+            "save OL<CURSOR>D # comment",
+            "save > OL<CURSOR>D",
+            "save OL<CURSOR>D > out",
+            "print x | save OL<CURSOR>D",
+            "save OL<CURSOR>D; print x",
+            "save OL<CURSOR>D && print x",
+            "if save OL<CURSOR>D; then :; fi",
+            "for word in OL<CURSOR>D",
+            "repeat 2 save OL<CURSOR>D",
+            "command save OL<CURSOR>D",
+            "builtin print OL<CURSOR>D",
+            "env --unknown save OL<CURSOR>D",
+            "sudo -u roo<CURSOR>t save tail",
+            "env -i sa<CURSOR>ve tail",
+            "cat <<EOF\nOL<CURSOR>D\nEOF",
+        ] {
+            assert!(
+                literal_argument_range(&marked_request(source)).is_none(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn schema_has_unique_aliases_and_shared_value_roles() {
+        for command in [b"git".as_slice(), b"cargo", b"ssh"] {
+            for sub in [
+                "", "restore", "rebase", "branch", "commit", "tag", "run", "test", "build",
+            ] {
+                let mut seen = std::collections::BTreeSet::new();
+                for spec in options(command, sub.as_bytes()) {
+                    for name in spec.names {
+                        assert!(seen.insert(name), "{command:?} {sub}: {name}");
+                        assert!(name.starts_with('-'));
+                        assert!(!spec.description.is_empty());
+                        assert_eq!(option(command, sub.as_bytes(), name.as_bytes()), spec.value);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn git_global_and_subcommand_short_names_have_distinct_roles() {
+        assert_eq!(option(b"git", b"", b"-C"), Some(Directory));
+        assert_eq!(option(b"git", b"branch", b"-C"), None);
+        assert_eq!(option(b"git", b"", b"-c"), Some(Opaque));
+        assert_eq!(option(b"git", b"branch", b"-c"), None);
+        assert_eq!(option(b"git", b"restore", b"-s"), Some(Ref));
+        assert_eq!(option(b"git", b"status", b"-s"), None);
+        assert_eq!(options(b"git", b"unknown").count(), 0);
+    }
+
+    #[test]
+    fn ssh_file_selection_is_literal_ordered_and_stops_at_remote_commands() {
+        use crate::ssh_config::ConfigFile;
+        for (source, expected) in [
+            ("ssh a<CURSOR>", ConfigFile::Default),
+            (
+                "ssh -F selected a<CURSOR>",
+                ConfigFile::File(b"selected".to_vec()),
+            ),
+            (
+                "ssh -Fselected a<CURSOR>",
+                ConfigFile::File(b"selected".to_vec()),
+            ),
+            (
+                "ssh -F=selected a<CURSOR>",
+                ConfigFile::File(b"=selected".to_vec()),
+            ),
+            (
+                "ssh -F ~/selected a<CURSOR>",
+                ConfigFile::File(b"/home/selected".to_vec()),
+            ),
+            (
+                "ssh -F '~/selected' a<CURSOR>",
+                ConfigFile::File(b"~/selected".to_vec()),
+            ),
+            (
+                "ssh -F~/selected a<CURSOR>",
+                ConfigFile::File(b"~/selected".to_vec()),
+            ),
+            (
+                "ssh -F other a<CURSOR> -F selected",
+                ConfigFile::File(b"selected".to_vec()),
+            ),
+            ("ssh a<CURSOR> echo -F selected", ConfigFile::Default),
+            ("ssh -F selected a<CURSOR> -F $X", ConfigFile::Unsupported),
+            ("ssh -F selected a<CURSOR> -F", ConfigFile::Unsupported),
+            ("ssh -F none a<CURSOR>", ConfigFile::Disabled),
+            ("ssh -- a<CURSOR> -F selected", ConfigFile::Default),
+            (
+                "env -i X=1 sudo -n ssh -F selected a<CURSOR>",
+                ConfigFile::File(b"selected".to_vec()),
+            ),
+        ] {
+            let r = Request {
+                version: crate::protocol::VERSION,
+                id: 1,
+                kind: "complete".into(),
+                cwd: b"/work".to_vec(),
+                home: b"/home".to_vec(),
+                cursor: source.find("<CURSOR>").unwrap(),
+                line: source.replace("<CURSOR>", "").into_bytes(),
+                commands: vec![],
+                variables: vec![],
+                path: vec![],
+                disabled_completion_providers: vec![],
+            };
+            assert_eq!(context(&r).ssh_config, expected, "{source}");
+        }
+    }
 }

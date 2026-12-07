@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+if ! command -v python3 >/dev/null 2>&1; then
+    echo 'rzsh bundle: Python 3.9 or newer must be installed separately and available on PATH.' >&2
+    exit 1
+fi
+if [[ ! -f "$root/libexec/bundle_runtime.py" ]]; then
+    echo 'rzsh bundle: missing component: libexec/bundle_runtime.py' >&2
+    exit 1
+fi
+exec python3 -I -B "$root/libexec/bundle_runtime.py" "$@"

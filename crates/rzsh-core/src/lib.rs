@@ -9,6 +9,8 @@ pub mod editor;
 pub mod history;
 mod history_picker;
 pub mod protocol;
+pub mod providers;
+pub mod recent_directories;
 mod ssh_config;
 pub mod syntax;
 pub mod terminal;

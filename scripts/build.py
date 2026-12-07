@@ -11,7 +11,7 @@ if not (ROOT / 'vendor/zsh/Src/zsh.h').exists():
     raise SystemExit('Run git submodule update --init --recursive first.')
 profile = os.environ.get('RZSH_BUILD_PROFILE', 'debug')
 if profile not in ('debug', 'release'): raise SystemExit('RZSH_BUILD_PROFILE must be debug or release')
-subprocess.run(['cargo','build','--workspace'] + (['--release'] if profile == 'release' else []), check=True)
+subprocess.run(['cargo','build','--locked','--workspace'] + (['--release'] if profile == 'release' else []), check=True)
 revision = subprocess.check_output(['git','-C','vendor/zsh','rev-parse','HEAD'], text=True).strip()
 patches = sorted((ROOT/'patches').glob('*.patch'))
 hash_input = pathlib.Path(__file__).read_bytes() + b''.join(p.read_bytes() for p in patches)
@@ -54,8 +54,10 @@ shutil.copyfile(work/'Src/RustDemo/rustdemo.so',ROOT/'target/modules/rustdemo.so
 shutil.copyfile(work/'Src/Rzsh/editor.so',ROOT/'target/modules/rzsh/editor.so')
 # Refuse to publish a launcher for an archive that cannot actually load.
 subprocess.run([str(work/'Src/zsh'), '-dfc',
-                'module_path=("$1"); zmodload rustdemo || exit; rust-add 20 22; zmodload -u rustdemo || exit; zmodload rzsh/editor || exit; rzsh-probe "print ok"',
-                'build-check', str(ROOT/'target/modules')],check=True)
+                 'module_path=("$1"); zmodload rustdemo || exit; rust-add 20 22; zmodload -u rustdemo || exit; zmodload rzsh/editor || exit; [[ $(rzsh-config protocol) == 3 ]] || exit 1; rzsh-probe "print ok"',
+                 'build-check', str(ROOT/'target/modules')],check=True)
+worker_version = subprocess.check_output([str(ROOT/'target'/profile/'rzsh-worker'), '--version'], text=True).strip()
+if worker_version != 'rzsh-worker 0.1.0 protocol 3': raise SystemExit('Worker protocol does not match this build')
 (ROOT/'target/build-profile').write_text(profile+'\n')
 link = ROOT/'target/zsh-dev'
 if link.is_symlink(): link.unlink()
@@ -63,5 +65,5 @@ link.symlink_to(work/'Src/zsh')
 (ROOT/'target/bin').mkdir(exist_ok=True)
 shutil.copyfile(ROOT/'scripts/rzsh',ROOT/'target/bin/rzsh')
 (ROOT/'target/bin/rzsh').chmod(0o755)
-(ROOT/'target/build-info.json').write_text(json.dumps({'zsh_revision':revision,'build_id':identity,'profile':profile,'worker_protocol':2},indent=2)+'\n')
+(ROOT/'target/build-info.json').write_text(json.dumps({'zsh_revision':revision,'build_id':identity,'profile':profile,'worker_protocol':3},indent=2)+'\n')
 print('Built target/bin/rzsh (Rust editor), target/bin/rzsh --stock (ZLE).')

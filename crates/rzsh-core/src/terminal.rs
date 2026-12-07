@@ -21,8 +21,17 @@ pub enum Key {
     Delete,
     Tab,
     BackTab,
-    // Semantic action only; no terminal byte sequence decodes to this key.
+    // Semantic actions only; no terminal byte sequence decodes to these keys.
     CompleteRefresh,
+    RecentDirectory,
+    RecentDirectoryInsert,
+    PreviousLine,
+    NextLine,
+    DuplicateLine,
+    MoveLineUp,
+    MoveLineDown,
+    InsertLineAbove,
+    InsertLineBelow,
     Enter,
     Escape,
     Eof,
@@ -309,6 +318,17 @@ pub fn visible(bytes: &[u8]) -> String {
     }
     out
 }
+/// Natural cell width of one input grapheme, using the renderer's safe display
+/// projection (including escaped tabs/control bytes and invalid UTF-8).
+pub(crate) fn input_width(bytes: &[u8]) -> usize {
+    input_display(bytes).width()
+}
+fn input_display(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) if !text.chars().any(char::is_control) => text.into(),
+        _ => visible(bytes).into(),
+    }
+}
 /// A complete immutable view of the current editor state.
 pub struct Frame<'a> {
     pub header: &'a str,
@@ -397,12 +417,7 @@ impl Frame<'_> {
             column = 0;
         }
         append(&mut lines, &mut column, width, self.marker, "");
-        let b = crate::buffer::Buffer {
-            bytes: self.bytes.to_vec(),
-            cursor: self.cursor,
-            ..Default::default()
-        };
-        let bounds = b.boundaries();
+        let bounds = crate::buffer::grapheme_boundaries(self.bytes);
         let tokens = if self.highlight {
             crate::syntax::tokens(self.bytes)
         } else {
@@ -414,7 +429,7 @@ impl Frame<'_> {
             let shown = if part == b"\n" {
                 "\n... ".into()
             } else {
-                visible(part)
+                input_display(part)
             };
             let next_width = shown
                 .graphemes(true)
@@ -542,6 +557,23 @@ mod tests {
                 .iter()
                 .all(|l| l.width() <= 1)
         );
+    }
+    #[test]
+    fn logical_motion_and_rendering_share_input_cell_widths() {
+        for glyph in ["界e\u{301}".as_bytes(), b"\t", &[255], b"\x1b"] {
+            let mut b = crate::buffer::Buffer::default();
+            b.insert(&[b"abcdef\n".as_slice(), glyph, b"\nabcdef"].concat());
+            b.left();
+            b.left(); // Four input cells, independent of the prompt prefix.
+            assert!(b.vertical(true));
+            let expected = input_width(glyph);
+            assert_eq!(
+                frame(&b.bytes, b.cursor).layout(80).caret,
+                (1, 4 + expected)
+            );
+            assert!(b.vertical(true));
+            assert_eq!(frame(&b.bytes, b.cursor).layout(80).caret, (0, 6));
+        }
     }
     #[test]
     fn header_and_menu_stay_one_row_each() {

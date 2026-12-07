@@ -14,6 +14,16 @@ Feature development can proceed alongside M7, with release scope chosen explicit
 instead of continually expanding the v1 finish line. Zsh remains responsible for
 syntax, execution, jobs and history storage.
 
+F6b per-provider completion controls are implemented in the development bundle
+with protocol 3; see [the interface and compatibility rules](FEATURES.md#f6b-per-provider-completion-control).
+F6c's option-schema, Cargo duplicate-feature and literal SSH `-F` discovery slices
+are implemented. F7a opt-in recent-directory search/staged cd is verified locally;
+F7b literal-argument insertion and F8b's five unbound logical-line operations are
+verified locally, with explicit newline/cursor and single-step undo rules.
+Hosted/native-terminal acceptance is not inferred from local feature development.
+M8a's local isolated archive/identity/relocation gate is also verified; this is not
+publication or installation. See [local bundles and remaining gates](BUNDLES.md).
+
 The initial priority is the everyday Git/Rust shell workflow already represented
 by the built-in providers. Each milestone should ship in small vertical slices:
 visible behavior, configuration/help, and a real-shell integration scenario.
@@ -36,9 +46,9 @@ are listed in [the terminal guide](REAL_TERMINALS.md) and remain pending.
 | F2 Discoverable controls and saved abbreviations | Find available actions, rebind them and retain chosen abbreviations | Action/binding help and explicit abbreviation persistence | Medium |
 | F3 History picker | Find, preview and reuse a previous command without executing it | A selectable results list with a multiline preview | Medium |
 | F4 Inline syntax help | See why input needs another line or contains a syntax error | Explicit inspection using the existing Zsh parse-only diagnostics | Medium |
-| F6 Completion feedback and recovery | Understand unavailable results and explicitly refresh them | Explicit refresh implemented; provider outcomes/fallback next | Medium; in progress |
+| F6 Completion feedback and recovery | Understand unavailable results and explicitly refresh them | F6a outcomes/fallback/refresh implemented; provider controls and contexts next | Medium; in progress |
 | F7 Recent-directory navigation | Reuse a visited path without reconstructing it | Search visits and stage an editable cd command | Medium; proposed |
-| F8 Predictable multiline editing | Preserve cursor intent across lines and edit whole lines | Preferred display column for vertical motion | Medium; proposed |
+| F8 Predictable multiline editing | Preserve cursor intent across lines and edit whole lines | F8a preferred display column implemented; atomic line edits remain separate | Medium; in progress |
 | F5 Optional vi editing | Use modal motions and edits without changing shell semantics | Insert/normal modes, core motions and an explicit mode indicator | Large; very last, after all other selected work including M8 |
 
 ## F1 — Contextual completion

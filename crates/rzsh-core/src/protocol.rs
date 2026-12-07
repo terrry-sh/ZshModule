@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
     pub version: u32,
     pub id: u64,
@@ -14,6 +15,7 @@ pub struct Request {
     pub variables: Vec<Vec<u8>>,
     pub path: Vec<u8>,
     pub home: Vec<u8>,
+    pub disabled_completion_providers: Vec<crate::providers::Provider>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Candidate {
@@ -75,6 +77,40 @@ pub struct Response {
     pub text: String,
     pub error: Option<String>,
 }
+/// Inspect version before deserializing changed request fields. Old clients get
+/// a mismatch frame, never an implicitly enabled provider policy.
+pub fn decode_request(value: serde_json::Value) -> Result<Request, Response> {
+    let id = value["id"].as_u64().unwrap_or(0);
+    let outcome = if value["version"].as_u64() != Some(VERSION as u64) {
+        Outcome::ProtocolMismatch
+    } else {
+        match serde_json::from_value::<Request>(value) {
+            Ok(request)
+                if crate::providers::Provider::validate_disabled(
+                    &request.disabled_completion_providers,
+                )
+                .is_ok() =>
+            {
+                return Ok(request);
+            }
+            _ => Outcome::InvalidData,
+        }
+    };
+    Err(Response {
+        stage: Stage::Final,
+        outcome,
+        version: VERSION,
+        id,
+        candidates: vec![],
+        text: String::new(),
+        error: None,
+    })
+}
+
+pub fn read_request(reader: &mut impl Read) -> io::Result<Result<Request, Response>> {
+    read::<serde_json::Value>(reader).map(decode_request)
+}
+
 pub fn encode<T: Serialize>(v: &T) -> io::Result<Vec<u8>> {
     let b = serde_json::to_vec(v)?;
     if b.len() > MAX_FRAME {
@@ -98,4 +134,44 @@ pub fn read<T: serde::de::DeserializeOwned>(r: &mut impl Read) -> io::Result<T> 
 pub fn write<T: Serialize>(w: &mut impl Write, v: &T) -> io::Result<()> {
     w.write_all(&encode(v)?)?;
     w.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn version_and_policy_are_validated_before_discovery() {
+        let request = serde_json::json!({
+            "version": VERSION, "id": 7, "kind": "complete", "cwd": [],
+            "line": [], "cursor": 0, "commands": [], "variables": [],
+            "path": [], "home": [], "disabled_completion_providers": ["git"]
+        });
+        assert!(decode_request(request.clone()).is_ok());
+        for policy in [
+            serde_json::json!(["gti"]),
+            serde_json::json!(["git", "git"]),
+        ] {
+            let mut invalid = request.clone();
+            invalid["disabled_completion_providers"] = policy;
+            let response = decode_request(invalid).unwrap_err();
+            assert_eq!(response.id, 7);
+            assert_eq!(response.outcome, Outcome::InvalidData);
+        }
+        let mut missing = request;
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("disabled_completion_providers");
+        assert_eq!(
+            decode_request(missing.clone()).unwrap_err().outcome,
+            Outcome::InvalidData
+        );
+        for version in [1, 2, VERSION + 1] {
+            missing["version"] = version.into();
+            assert_eq!(
+                decode_request(missing.clone()).unwrap_err().outcome,
+                Outcome::ProtocolMismatch
+            );
+        }
+    }
 }

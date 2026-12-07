@@ -186,6 +186,16 @@ class HistoryPicker(unittest.TestCase):
                 shell.expect_input('print 界DRAFT', cursor_column=14)
                 shell.press('Ctrl-C')
                 shell.expect_input('')
+                sequence = shell.events[-1][0]
+                shell.send(b'\x12OLD_ITEM_00001')
+                shell.expect_screen(lambda s: any(x.strip() == '> print OLD_ITEM_00001' for x in s.display),
+                                    'oldest retained result selected again')
+                shell.press('Enter')
+                shell.expect_input('print OLD_ITEM_00001')
+                self.assertEqual(shell.events[-1][0], sequence, 'history selection executed a command')
+                shell.check_result(shell.submit())
+                shell.expect_output('OLD_ITEM_00001')
+                shell.exit()
 
 
 class InlineInspection(unittest.TestCase):

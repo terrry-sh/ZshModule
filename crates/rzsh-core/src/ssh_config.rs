@@ -9,6 +9,15 @@ use std::{
 
 type Entry = (Vec<u8>, String, &'static str);
 
+#[derive(Default, Debug, PartialEq, Eq)]
+pub enum ConfigFile {
+    #[default]
+    Default,
+    File(Vec<u8>),
+    Disabled,
+    Unsupported,
+}
+
 struct Scan<'a> {
     home: &'a Path,
     visited: BTreeSet<PathBuf>,
@@ -134,7 +143,7 @@ fn glob(pattern: &Path, limit: usize, budget: &mut usize) -> Vec<PathBuf> {
     paths
 }
 
-pub fn hosts(home: &Path) -> Vec<Entry> {
+pub fn hosts(home: &Path, cwd: &Path, config: &ConfigFile) -> Vec<Entry> {
     let mut scan = Scan {
         home,
         visited: BTreeSet::new(),
@@ -142,7 +151,14 @@ pub fn hosts(home: &Path) -> Vec<Entry> {
         paths_left: 8192,
         entries: vec![],
     };
-    scan.config(&home.join(".ssh/config"), 0, &mut true);
+    let root = match config {
+        ConfigFile::Default => Some(home.join(".ssh/config")),
+        ConfigFile::File(bytes) => Some(cwd.join(OsString::from_vec(bytes.clone()))),
+        ConfigFile::Disabled | ConfigFile::Unsupported => None,
+    };
+    if let Some(root) = root {
+        scan.config(&root, 0, &mut true);
+    }
     if let Ok(file) = std::fs::File::open(home.join(".ssh/known_hosts")) {
         let mut data = vec![];
         if file.take(1024 * 1024).read_to_end(&mut data).is_ok() {

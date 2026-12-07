@@ -31,6 +31,73 @@ tests/features_test.py; those PTY runs do not establish these visual verdicts:
 Record screenshots and terminal/font versions alongside the main acceptance
 report. These feature-specific visual checks remain pending.
 
+F8a also needs a supplemental multiline check in each terminal, directly and
+through tmux. Paste a quoted multiline argument containing wide/combining text,
+a one-character line and an empty line. From a longer line, move Up/Down through
+the shorter lines and back, resize while the input wraps, and verify that the
+preferred input column returns without stopping on soft-wrapped screen rows.
+Move horizontally or edit a short line and verify that the next vertical move
+uses the new column. Check Ctrl-P/N, the pure `previous-line`/`next-line` actions,
+ordinary history at the outer boundaries and undo after insertion. Save screen
+and cursor evidence; `multiline_test` passing does not establish this GUI verdict.
+
+F6b needs supplemental visual checks on the new protocol-3 bundle: open a
+completion menu or provider suggestion, disable that provider in the isolated
+configuration and reload it, then verify that old candidates/ghost text disappear
+and local file selection remains editable. Check `rzsh-config help` for the
+effective state and confirm Git prompt status remains independent of Git
+completion. Record the new bundle identity; earlier protocol-2 screenshots are
+not acceptance evidence for this build. These checks remain pending.
+
+The first F6c option-schema slice also needs visual checks: complete a scoped
+`git restore --source` name and a Cargo name in the middle of a command, including
+an existing quoted `=value` suffix. Confirm suffix arguments, cursor and undo/redo
+before explicit execution. Exact-byte PTY tests do not establish this GUI verdict.
+For Cargo feature lists, place the cursor between used components and verify that
+the picker omits known duplicates without removing the component being edited.
+Check the no-match notice and cancellation when every matching feature is already
+used. These supplemental checks remain pending.
+For SSH, choose a literal `-F` config outside `.ssh`, complete a quoted
+Unicode/apostrophe alias in the middle of a command, then undo/redo before
+submission. Check the retained config flag and suffix, and confirm the displayed
+selection matches the documented Include/home/cwd rules. These GUI checks remain
+pending even when `ssh_config_selection_test` passes.
+
+For F7a, enable `record_directories` only in the isolated test profile, visit paths
+with spaces/apostrophes and Unicode, then invoke Alt-X → `recent-directory` from
+an empty prompt. Check filtering and selection, confirm that Enter only stages
+quoted `builtin cd --`, and undo/redo before explicitly submitting it. Verify
+Escape/Ctrl-G leaves PWD unchanged and a nonempty mid-cursor draft is preserved.
+Use a logical symlink and a removed path to check displayed/staged bytes and
+normal Zsh errors on submission. These visual checks remain pending; the PTY
+suite and picker benchmark do not establish GUI paint or working-day acceptance.
+
+For F7b, invoke Alt-X → `recent-directory-insert` while the cursor is inside a
+quoted literal argument with prefix/suffix arguments. Check that selection only
+edits that token, its cursor lands after the quoted path, and Escape/Ctrl-G or
+no-match Enter restores the exact draft/cursor. Verify single-step Undo/Redo
+before explicit submission, including Unicode/apostrophe paths and resize while
+the picker is open. Dynamic or ambiguous syntax should explain refusal without
+altering the draft. These GUI checks remain pending even when the PTY corpus
+and 500-entry benchmark pass.
+
+For F8b, use the five unbound logical-line actions through Alt-X or isolated custom
+bindings. Check duplicate/move cursor ownership and new empty-line column zero,
+including first/last lines, a trailing empty line, Unicode/joined emoji and a
+soft-wrapped line before/after resize. One Undo/Redo should restore exact text and
+cursor; a second Undo should still undo the original paste. Cancel an open action
+or history overlay and verify the draft remains unchanged. Only explicit
+submission may execute edited input. These native visual/emoji checks remain
+pending; the PTY model cannot establish joined-emoji glyph rendering.
+
+M8a's local archives require their own future native-terminal run: record the
+full `bundle_id` from the moved archive's `bin/rzsh doctor --json`, not merely
+the native snapshot ID or earlier development-launcher screenshots. Use an
+isolated HOME/config/state and the moved packaged launcher, including a path with
+spaces. The current guided runner defaults to the development launcher; it must
+not be described as archive GUI acceptance without deliberately selecting and
+recording that archive. Packaging smoke tests do not close these visual gates.
+
 Use one **controller window** for the commands below and a new **test window**
 for rzsh. First build the bundle using the normal build instructions. Prepare a
 run from the repository root, supplying the actual terminal version and font:
