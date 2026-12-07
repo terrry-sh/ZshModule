@@ -109,8 +109,8 @@ Normal RZSH/XDG config/state-directory overrides remain available. It uses the
 bundled profile rather than automatically sourcing personal `.zshrc` files.
 `init` is an explicit nonoverwriting operation, not a packaging side effect.
 Relocate a bundle before launching it; moving/removing a tree underneath running
-sessions is not an M8a guarantee. M8b's future versioned-directory/rollback design
-must keep active sessions' matching components available.
+sessions is not an M8a guarantee. M8b's versioned manager, described below, retains
+active sessions' matching components instead of moving their trees.
 
 ## Identity and verification
 
@@ -250,8 +250,32 @@ two independently built releases. It checks byte/mode preservation, refusal,
 SIGKILL at extraction/validation/pre-/post-commit checkpoints, recovery and real
 old/new-shell worker pinning/lease protection. Optional `--archive-a` and
 `--archive-b` inputs run that corpus against actual distinct local archives.
-Final repeated/real-archive/full-integration evidence is recorded separately.
-This implementation does not publish anything or establish external acceptance.
+The selected local gate passed; exact evidence follows. This implementation does
+not publish anything or establish external acceptance.
+
+### Recorded M8b lifecycle validation
+
+2026-12-08: **five consecutive twelve-group runs passed (60 groups, no retries)**.
+All twelve groups also passed against actual separately built archives A/B
+(39.283 s), not just metadata fixtures. Full integration passed **203 cases,
+one APFS-specific skip**, in 184.075 s. Formatting, strict locked Clippy and
+**36 Rust tests** pass.
+
+- Lifecycle/integration log: `target/m8b-validation-a4vjop6v.log`
+- Archive A: the verified M8a bundle `37066bad54e6effb66253f24915225f0861b4ce38d99bf8a4a2f2001a56dde1b`
+- New isolated-build/relocation report: `target/m8b-package-0e1d8cb639/report.json`
+- Archive B: `target/m8b-package-0e1d8cb639/rzsh-66d48825c9dc7637-darwin-arm64.tar.gz`
+- Bundle B ID: `66d48825c9dc7637a4e0864d06457031f9df8b8963031c63822fefcb160da471`
+- Frozen source B: `9a25b3f672511574f8c0b4a83bf14d3b1f2c35ef1d922a5dff013f05b346ce03`
+- Archive B SHA-256: `5f0cf69a1a6d87365e9dd9310b244d3b2114e0f1ccdc2b476de2bd7d3b677841`
+
+Archive B's independent release build took 68.055 s and source-hidden relocation
+3.528 s. It records 110 source files and 109 hashed payload files plus its
+manifest. All six manager/runtime/harness source hashes match the test log, and
+source/manifest/archive identities were rechecked. Later documentation edits do
+not alter that frozen snapshot. **All installations were into disposable homes**;
+no real-home startup files, account shell or publication targets were changed.
+No performance equivalence or GUI/hosted/working-day acceptance is inferred.
 
 ## Test scope
 

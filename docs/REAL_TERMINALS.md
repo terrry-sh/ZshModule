@@ -90,13 +90,11 @@ or history overlay and verify the draft remains unchanged. Only explicit
 submission may execute edited input. These native visual/emoji checks remain
 pending; the PTY model cannot establish joined-emoji glyph rendering.
 
-M8a's local archives require their own future native-terminal run: record the
-full `bundle_id` from the moved archive's `bin/rzsh doctor --json`, not merely
-the native snapshot ID or earlier development-launcher screenshots. Use an
-isolated HOME/config/state and the moved packaged launcher, including a path with
-spaces. The current guided runner defaults to the development launcher; it must
-not be described as archive GUI acceptance without deliberately selecting and
-recording that archive. Packaging smoke tests do not close these visual gates.
+M8a/M8b native-terminal evidence must identify the actual archive/version, not
+merely a native snapshot ID or earlier development-launcher screenshots. The
+runner still defaults to the development launcher; select a bundle or managed
+public entry explicitly as described below. Packaging and runner-protocol tests
+do not close these visual gates.
 
 Use one **controller window** for the commands below and a new **test window**
 for rzsh. First build the bundle using the normal build instructions. Prepare a
@@ -107,12 +105,62 @@ python3 scripts/terminal_acceptance.py prepare \
   --terminal ghostty --version 1.3.1 --font 'JetBrains Mono, 13 pt, default width'
 ```
 
+### Select a managed or relocated bundle explicitly
+
+To test an already-installed **disposable-home** M8b version, add its absolute
+public entry path:
+
+```sh
+python3 scripts/terminal_acceptance.py prepare \
+  --terminal ghostty --version YOUR_ACTUAL_VERSION --font 'YOUR_ACTUAL_FONT_SETTINGS' \
+  --launcher "$test_home/.local/bin/rzsh"
+```
+
+`test_home` must refer to the existing disposable installation, not an instruction
+to install into your real home. This runner never installs, upgrades or changes
+that installation's selection. For an extracted/moved M8a bundle, use
+`--launcher '/absolute/moved bundle path/bin/rzsh'` instead. An explicit entry
+must be executable and pass its own bundle `doctor --json` with a full 64-character
+bundle ID. Missing/failed/non-bundle entries are refused; there is no fallback to
+`target/bin/rzsh`, nor any requirement for a checkout build when selecting a
+bundle explicitly.
+
+Preparation prints and records the resolved entry path and full bundle ID. Its
+doctor uses the **run's private HOME/config/state/cache**, not the installation
+home's settings or the controller's ambient RZSH/worker overrides. A private
+`tools/python3` link exposes the controller's Python interpreter as the declared
+runtime prerequisite without inheriting its entire PATH. Preparation retains
+`prepare-doctor.json` and exact doctor stdout/stderr. `build-info.json` comes from
+that doctor's build data, never the checkout's unrelated build metadata.
+
+Launch repeats doctor, retaining `launch-doctor.json`. If selection changed since
+preparation, it refuses and requires a **new run**. A startup guard also catches
+a managed selection change after preflight. The real shell publishes its root,
+worker, managed version, PID and isolated directory paths; the supervisor checks
+these against the prepared identity and saves `shell-identity.json` plus a
+`bundle-manifest.json` snapshot. Each reviewed checkpoint and `report` rechecks
+the identity evidence. Launch failures have `launch-error.json`; neither a
+visual pass nor successful command output can override an identity failure.
+Once launched, a managed run remains evidence for that pinned version even if
+another version is selected later. The retained manifest allows review after the
+shell exits and that unused version is removed.
+
+All HOME/config/history/cache/work writes remain inside the new run directory.
+The managed prefix is used only for normal launcher checks and its cooperative
+lease; the runner does not rewrite its control files or personal startup files.
+Run directories are mode 0700. Previous schema-1 preparations must be recreated
+to collect the new launcher identity evidence; they are not silently relabelled.
+
+### Launch and review the prepared run
+
 The font above is an example, not an assertion about your settings. Record font
 size, width overrides, ligatures or other relevant settings actually in use.
 For Kitty, change `--terminal` and `--version`. Each run has a private directory
 under `target/terminal-runs/`, its own HOME/config/history/cache/work directory,
 a frozen scenario manifest and exact input payload files. The existing build's
-`build-info.json` is copied when available; this is not a fresh-build check.
+`build-info.json` is copied when available for the default development entry;
+explicit bundle entries use their own doctor metadata. This is not a fresh-build
+check.
 
 The command prints a `sh .../launch.sh` command. Open a new window of the named
 terminal and execute that command there. Wait for the rzsh prompt. In the
@@ -198,6 +246,10 @@ fixtures remain under the run directory for diagnosis. After Ctrl-D returns to
 the outer shell, the dedicated test window can be closed normally. If the shell
 hangs, record the failed step and close only that test window; never broadly kill
 terminal applications or unrelated tmux sessions.
+Explicit bundle runs also retain both doctor records, the full `bundle_id`,
+`shell-identity.json` (actual managed version/root/worker and private paths) and
+the frozen `bundle-manifest.json`. These are consistency/provenance records, not
+signatures or protection from deliberate same-user tampering.
 
 ## Automated protocol validation and current status
 
@@ -209,6 +261,28 @@ These tests replay the shared actions against the real shell in a test-owned PTY
 check result/event transport and restoration, and deliberately exercise wrong
 output, missing completion and nonzero exit. Their reports are explicitly
 `protocol-only`; they cannot establish Ghostty/Kitty rendering or physical input.
+
+The 2026-12-08 extension adds managed/direct-bundle entry selection and identity
+checks without changing those verdict rules. The initial expanded suite passed
+ten groups, including a full shared-scenario replay through a disposable managed
+entry, private-home checks, preparation/launch selection drift, a real startup
+guard failure after simulated preflight, changed-identity rejection and default
+development-launcher regressions. A further tmux command-construction test uses a
+fake tmux identity; it is not an actual tmux or GUI run.
+Final validation passed five consecutive eleven-group protocol runs (**55 groups,
+no retries**), full integration (**211 passed, one APFS-specific skip**, 208.873 s),
+**36 Rust tests**, formatting and strict locked Clippy.
+Evidence: `target/managed-terminal-validation-mfb37c7h.log`; all six tested source
+hashes match. These are automated protocol results, not physical-input or native
+rendering verdicts; no terminal-matrix cell or working-day entry is completed.
+
+An actual CLI preparation against the retained M8b archive is saved in
+`target/managed-terminal-prepare-example-dh0i9l8o/evidence.json` and
+`target/terminal-runs/ghostty-lntgo9fb/`. It records bundle
+`66d48825c9dc7637a4e0864d06457031f9df8b8963031c63822fefcb160da471`
+and isolated doctor paths. Its status is **pending**, version/font are unrecorded,
+and it was **not launched** in a native terminal. It is preparation evidence,
+not a screenshot, GUI pass or working-day entry.
 
 On 2026-09-14, Ghostty 1.3.1 was present but Computer Use denied app access for
 safety reasons. Kitty and tmux were absent. No live terminal window was driven,

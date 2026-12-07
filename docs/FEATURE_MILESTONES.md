@@ -23,6 +23,9 @@ verified locally, with explicit newline/cursor and single-step undo rules.
 Hosted/native-terminal acceptance is not inferred from local feature development.
 M8a's local isolated archive/identity/relocation gate is also verified; this is not
 publication or installation. See [local bundles and remaining gates](BUNDLES.md).
+M8b's owned staging/rollback/removal gate is verified in disposable homes,
+including actual A/B archive compatibility and real running-session leases.
+No real-home install or external acceptance is inferred.
 
 The initial priority is the everyday Git/Rust shell workflow already represented
 by the built-in providers. Each milestone should ship in small vertical slices:

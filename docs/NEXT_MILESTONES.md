@@ -70,7 +70,17 @@ is required; no hosted results are inferred from local runs.
 | Delivered locally | F8b | Edit whole logical lines atomically | Five unbound actions with explicit boundary/cursor semantics and one-step undo | 20 consecutive F8b runs; final integration: 179 passed, 1 skip |
 | Ongoing | M7.5 | Use an identified build confidently | Terminal matrix, workloads and ten actual working days | External terminal access and elapsed use |
 | Delivered locally, not a release | M8a | Identify and relocate a local bundle | Isolated build, complete identity/notices, source-hidden space/Unicode relocation | 120 repeated bundle/identity groups; full integration: 191 passed, 1 skip |
-| In progress, disposable homes only | M8b | Explicit user-local install/rollback | Owned versioned staging, atomic selection, rollback, leases and recovery implemented | Focused lifecycle tests pass; final archive/integration gates pending |
+| Delivered locally, disposable homes only | M8b | Explicit user-local install/rollback | Owned staging, atomic selection, rollback, leases and explicit recovery | 60 repeated lifecycle groups; actual A/B archive gate; integration: 203 passed, 1 skip |
+
+M7.5 runner follow-up, 2026-12-08: `prepare --launcher ABSOLUTE_ENTRY` now
+supports an explicit managed or relocated bundle entry in an isolated test home,
+records its full bundle ID and validates the actual shell/root/worker identity.
+Selection changes between prepare and launch are refused, rather than
+misattributed. Five consecutive eleven-group protocol runs pass (55 groups,
+no retries); full integration passes 211 cases with one APFS-specific skip.
+Evidence: `target/managed-terminal-validation-mfb37c7h.log`.
+Protocol tests do not close native-terminal or working-day gates;
+see [the exact workflow](REAL_TERMINALS.md#select-a-managed-or-relocated-bundle-explicitly).
 | Very last | F5a / F5b | Optional vi editing | Modes/motions first; operators/counts/repeat separately | Large; all other selected work complete, including M8 |
 
 Only one feature slice and one validation slice should be active at a time.
@@ -426,7 +436,7 @@ clearly. Include required license notices. Build from M7.2's isolated source flo
 
 ### M8b: explicit user-local install and rollback
 
-**Local implementation, 2026-12-08:** the manager requires explicit `--home`.
+**Local gate passed, 2026-12-08:** the manager requires explicit `--home`.
 Validated staging commits an atomic selection record, retains prior immutable
 versions and provides explicit rollback/activate/remove/uninstall/recover.
 Owned-prefix/mode/fingerprint checks refuse unrelated files. User config/saved
@@ -434,8 +444,16 @@ abbreviations/history/startup files are never removed. Real-shell tests verify
 old root/worker pinning and inherited leases that block live-version removal;
 new managed public-entry launches use the new selection. SIGKILL checkpoint
 tests cover interrupted staging and committed-operation recovery. Default A/B
-archives are labelled metadata fixtures; actual distinct-archive and final
-integration evidence are separate pending gates. See [the scope and limitations](BUNDLES.md#m8b-explicit-versioned-management-local-validation).
+archives are labelled metadata fixtures. Five consecutive 12-group lifecycle
+runs passed (60 groups, no retries), as did all twelve groups against the retained
+M8a archive and a new independently isolated-build archive. Full integration
+passed 203 cases with one APFS-specific skip in 184.075 s; 36 Rust tests,
+formatting and strict locked Clippy pass. Evidence:
+`target/m8b-validation-a4vjop6v.log` and `target/m8b-package-0e1d8cb639/report.json`.
+All six tested implementation/harness hashes and both archive fingerprints were
+rechecked. See [the scope and limitations](BUNDLES.md#m8b-explicit-versioned-management-local-validation).
+Only disposable homes were installed into. No publication, real-home/account-shell
+change, GUI/hosted/elapsed-use or runtime-performance acceptance is implied.
 
 Stage versioned owned directories and switch an owned launcher reference only
 after validation. Keep the previous version available for explicit rollback.

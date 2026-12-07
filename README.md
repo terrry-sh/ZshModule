@@ -207,9 +207,17 @@ manifest and tests extraction/move with the source/build tree hidden. The runtim
 requires separately installed Python 3.9+ and arm64 macOS at the manifest's minimum
 version. See [local bundles, prerequisites and licensing limits](docs/BUNDLES.md).
 
+M8b's explicit manager stages owned versioned bundles and supports rollback,
+recovery and safe removal. It requires `--home`; development tests use disposable
+homes only. See [management scope and limitations](docs/BUNDLES.md#m8b-explicit-versioned-management-local-validation)
+before running it. Nothing is installed automatically by build/package commands.
+
 For actual Ghostty/Kitty windows, the [guided terminal runner](docs/REAL_TERMINALS.md)
 provides isolated fixtures, keyboard/paste/resize instructions, automatic result
 checks and explicit screenshot review. GUI acceptance remains separate from PTY tests.
+Use `prepare --launcher /absolute/disposable-home/.local/bin/rzsh` to select a
+managed entry explicitly; the runner records its full bundle ID and checks the
+actual shell identity while keeping HOME/config/history isolated.
 
 | Location | Responsibility |
 |---|---|

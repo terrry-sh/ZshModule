@@ -1,6 +1,6 @@
 # Implementation and acceptance ledger
 
-Updated 2026-12-04. The working development bundle now includes the M0–M6
+Updated 2026-12-08. The working development bundle now includes the M0–M6
 baseline. v1 is not signed off: M7 still requires real terminal validation and
 ten working days of personal use. Nonmodal Fish-style editing is the default;
 vi mode and ZLE plugin compatibility are outside this baseline.
@@ -17,6 +17,84 @@ vi mode and ZLE plugin compatibility are outside this baseline.
 | M7 Daily-use v1 | Open; combined local workload targets passed | Ghostty, Kitty and tmux matrix; broader workloads; ten working days of personal use with no unresolved critical failures |
 
 ## Recorded checks
+
+- 2026-12-08, managed-launcher guided-acceptance extension verified locally:
+  `terminal_acceptance.py prepare --launcher ABSOLUTE_ENTRY` selects an existing
+  managed public or relocated bundle entry explicitly, records its own doctor
+  result/full bundle ID and build provenance, and never falls back to checkout
+  artifacts. The run has private HOME/config/state/cache and exposes only the
+  controller's Python interpreter plus OS tools. Existing malformed operator
+  config/startup files are not used or changed.
+  Launch repeats doctor; changed selection requires a new run. A real shell
+  startup guard catches the post-preflight race. Startup root/version/worker/PID/
+  directory values are validated and retained with a manifest snapshot; every
+  checkpoint/report verifies identity evidence. Running A stays evidence for A
+  after selection changes to B, and retained identity survives post-exit removal.
+  Schema-1 runs require recreation, not silent relabelling.
+  Ten initial protocol groups passed in 21.912 s, including a full managed-entry
+  shared replay, default development regressions, no-checkout explicit selection,
+  isolation, two selection-drift boundaries and tamper/refusal cases. An additional
+  tmux command-construction fixture is not an actual tmux pass.
+  Final validation passed five consecutive eleven-group protocol runs (55 groups,
+  no retries), formatting, strict locked Clippy and 36 Rust tests. Full integration
+  passed native checks and 212 Python cases (211 passed, one APFS-specific skip)
+  in 208.873 s. Evidence: `target/managed-terminal-validation-mfb37c7h.log`;
+  all six tested implementation/harness hashes match.
+  Actual CLI preparation evidence:
+  `target/managed-terminal-prepare-example-dh0i9l8o/evidence.json` and
+  `target/terminal-runs/ghostty-lntgo9fb/`, using retained archive
+  `66d48825c9dc7637a4e0864d06457031f9df8b8963031c63822fefcb160da471`
+  installed only into a newly created disposable home. The prepared run is
+  **pending**, was never launched in a native window and has no screenshots.
+  No hosted CI, native-terminal acceptance or working-day usage is inferred.
+
+- 2026-12-08, M8b versioned management verified in disposable homes:
+  `scripts/install_bundle.py --home EXPLICIT_HOME` creates an owned mode-0700
+  prefix and a fingerprinted public regular launcher, stages M8a archives and
+  privately validates doctor before atomically committing selection. Current,
+  previous and retained full-ID bundles support explicit activate/rollback.
+  User config, saved abbreviations, history and personal startup files are
+  preserved byte-for-byte/mode-for-mode in tests; no account-shell edits occur.
+  Ownership, mode, exact payload fingerprints and journal transition checks
+  refuse unrelated/modified/symlinked data. Manifest-owned removal is guarded
+  by shared process leases inherited through the real Bash/Python/Zsh chain.
+  Real-shell tests establish that old sessions retain root/worker, new public
+  launches (including from an old shell) use the new selection, and live
+  sessions block removal/uninstall.
+  Readiness pipes and SIGSTOP/SIGKILL, not timing sleeps, interrupt extraction,
+  staged validation and pre-/post-commit boundaries. Explicit recovery aborts
+  uncommitted staging, retains committed installs, resumes committed removal,
+  and preserves malformed/foreign staging data. Arbitrary-instruction/power-loss
+  and incomplete final control-teardown recovery are not claimed.
+  The first focused run passed nine groups; its refusal-fixture assertion
+  expected a missing ownership marker but hit the stricter 0700 mode guard first.
+  Correcting the test-owned foreign-prefix mode exercised the intended missing-
+  marker path without changing production behavior. The expanded focused corpus
+  passed 11 groups in 35.302 s. A twelfth corrupt-payload group is included in the
+  final repeated/archive/integration gate.
+  All five consecutive 12-group lifecycle runs passed (60 groups, no retries);
+  the new corrupt-payload case passed in every run. The separately built
+  old/new-archive corpus passed all twelve groups in 39.283 s.
+  Full integration passed native checks and 204 Python cases (203 passed, one
+  APFS-specific skip) in 184.075 s. Formatting, strict locked Clippy and 36 Rust
+  tests pass. Evidence: `target/m8b-validation-a4vjop6v.log`; all six tested
+  implementation/harness hashes match.
+  Actual archive A is the verified M8a bundle
+  `37066bad54e6effb66253f24915225f0861b4ce38d99bf8a4a2f2001a56dde1b`.
+  New isolated-build evidence: `target/m8b-package-0e1d8cb639/report.json`, with
+  a 68.055 s fresh release build and 3.528 s source-hidden relocation pass.
+  Archive B bundle ID:
+  `66d48825c9dc7637a4e0864d06457031f9df8b8963031c63822fefcb160da471`;
+  frozen source ID:
+  `9a25b3f672511574f8c0b4a83bf14d3b1f2c35ef1d922a5dff013f05b346ce03`.
+  Local archive: `target/m8b-package-0e1d8cb639/rzsh-66d48825c9dc7637-darwin-arm64.tar.gz`;
+  SHA-256 `5f0cf69a1a6d87365e9dd9310b244d3b2114e0f1ccdc2b476de2bd7d3b677841`.
+  Archive B identifies 110 source files and 109 hashed payload files plus its
+  manifest. Source, manifest and archive hashes were independently rechecked.
+  Default A/B fixtures are explicitly metadata-only (same runtime binaries);
+  actual distinct isolated-build archives passed the separate compatibility gate.
+  No real-home install, publication, runtime-performance or external-acceptance
+  result is implied.
 
 - 2026-12-04, M8a local packaging/source-identity gate verified:
   `scripts/package_bundle.py` uses the isolated M7.2 snapshot/build flow and
@@ -69,7 +147,7 @@ vi mode and ZLE plugin compatibility are outside this baseline.
   Required upstream/Rust notices are included, but no first-party distribution
   license is declared; the archive explicitly remains local-validation-only.
   This does not grant redistribution rights or waive hosted/native-terminal/
-  elapsed-use release gates. M8b install/rollback remains unimplemented.
+  elapsed-use release gates. M8b was not implemented by this M8a checkpoint.
 
 - 2026-12-04, F8b atomic logical-line operations verified locally:
   unbound `duplicate-line`, `move-line-up/down` and `insert-line-above/below`

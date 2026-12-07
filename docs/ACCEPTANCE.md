@@ -11,6 +11,10 @@ The [guided real-terminal runner](REAL_TERMINALS.md) provides isolated fixtures,
 step instructions, automatic result checks and screenshot/verdict recording for
 the initial editing/paste/resize/exit subset. Complete the remaining checks below
 before signing off any matrix row.
+For an M8b managed or relocated bundle, use the runner's explicit `--launcher`
+option and retain its full `bundle_id`/actual-shell identity records. Preparation
+and automated `protocol-only` replays do not validate a matrix row or count as a
+working day. The runner always uses an isolated test HOME/config/state.
 
 Record versions and font/width settings. Each row starts unverified.
 

@@ -40,6 +40,7 @@ bash scripts/integration.sh recent_directories_test
 bash scripts/integration.sh directory_argument_test
 bash scripts/integration.sh line_operations_test
 bash scripts/integration.sh bundle_contracts_test bundle_test
+bash scripts/integration.sh install_bundle_test
 ```
 
 `bash scripts/test.sh` still runs formatting, Clippy, Rust unit tests and a build,
@@ -916,6 +917,69 @@ versus authenticity, local-only licensing limits and extraction/build-path scope
 Neither packaging tests nor archive hashes establish signing/notarization,
 native-terminal/elapsed-use acceptance or M8b installation/rollback.
 
+### M8b disposable-home install/rollback/removal
+
+`tests/install_bundle_test.py` has twelve groups. It creates unique homes below
+`target/`, including spaces/Unicode, never selecting the operator's real HOME.
+The default release-only A/B assembly fixtures are labelled metadata variants,
+not independent binary builds. `--archive-a A --archive-b B` selects two actual
+archives and requires distinct full bundle identities.
+
+The corpus checks:
+
+- Install → upgrade → rollback → rollback → remove → uninstall, checking
+  selected/previous IDs, runnable launchers and immutable old payload inventory.
+- Config, saved abbreviations, history and three personal startup files retain
+  exact bytes and modes after each management operation. Malformed personal
+  config does not contaminate staged doctor's private validation profile.
+- Unrelated public launchers/prefixes and symlinked prefix/parent directories are
+  refused, retaining foreign bytes. Changed control modes and extra/modified
+  version files block removal/uninstall.
+- Corrupt archived payloads and failed staged validation cannot activate a
+  version. Recovery is explicit; a pending transaction blocks further mutations.
+- A child signals checkpoint readiness through a pipe, stops itself, and is
+  killed with SIGKILL at partial extraction, after staged doctor validation,
+  before selection commit, or after commit. No Python exception-cleanup handler
+  can make the test pass. Old selection remains launchable after uncommitted
+  kills; recovery aborts staging. Committed installs are retained, and committed
+  removal/uninstall resumes safely.
+- Malformed/unsafe-transition journals, foreign extraction data and modified
+  unregistered-version contents cause recovery to refuse and preserve those
+  bytes/journals. Tests remove only their own injected fixtures before retrying.
+- Two real `Session` instances through the managed public entry verify old root/
+  worker pinning, FD >=10 and live shared leases across selector → Bash → Python
+  → Zsh. Both remove and uninstall refuse during old-shell use. After upgrade,
+  old-shell completion still works; a new session and an explicit public-entry
+  launch from the old session select B. After all matching sessions exit,
+  removal succeeds.
+- CLI cannot infer a home, rollback requires a previous version, and reinstalling
+  the selected identity is idempotent.
+
+The first refusal-fixture failure expected the missing owner marker but encountered
+the stricter directory-mode check. Giving that test-owned foreign prefix mode
+0700 exercises the intended marker refusal; no production safety check was
+relaxed. The corrected expanded focused run passed eleven groups in 35.302 s,
+before adding the corrupt-archive case.
+
+Final evidence: `target/m8b-validation-a4vjop6v.log`, with six tested source
+hashes. All five consecutive 12-group fixture lifecycle runs passed (60 groups,
+no retries), followed by a fresh isolated archive build/source-hidden relocation
+and the twelve-group actual old/new-archive gate (39.283 s). Full integration
+passed native checks and 204 Python cases (203 passed, one APFS-specific skip) in
+184.075 s. Formatting, strict locked Clippy and 36 Rust tests pass.
+`target/m8b-package-0e1d8cb639/report.json` retains the new isolated build and
+archive identity; its frozen source, payload/manifest and archive hashes were
+independently rechecked along with the unchanged M8a archive A.
+These results close the selected disposable-home lifecycle gate, not an operator
+real-home install or external/runtime-performance acceptance.
+
+Leases are cooperative and may be conservatively inherited by descendants.
+They do not guard against deliberately closing the FD or same-user filesystem
+tampering. The manager holds an exclusive lock through validation; concurrent
+launches can report busy after two seconds. Process-checkpoint recovery is not a
+claim of arbitrary-instruction/power-loss durability or automatic recovery of
+incomplete final control-directory teardown. See [the management contract](BUNDLES.md#m8b-explicit-versioned-management-local-validation).
+
 ### Failure artifacts
 
 On failure, new sessions write a unique directory under `target/test-artifacts/`:
@@ -961,3 +1025,48 @@ reflow behavior. Keep the Ghostty/Kitty/tmux checks in [ACCEPTANCE.md](ACCEPTANC
 Use the [guided real-terminal runner](REAL_TERMINALS.md) to collect initial GUI
 evidence. Its shared scenario protocol is checked by `terminal_acceptance_test`;
 those automated cases are explicitly not real-terminal acceptance.
+
+### Explicit managed-launcher acceptance protocol
+
+The 2026-12-08 runner extension accepts `prepare --launcher ABSOLUTE_ENTRY` for
+managed public entries or relocated bundles. Preparation uses private
+HOME/config/state/cache paths, records the entry's own `doctor --json` and full
+bundle ID, and uses its build data rather than the checkout's build-info.
+Launch repeats doctor and validates the actual shell's NUL-delimited startup
+root/version/worker/PID/private-directory record. A manifest snapshot and
+`shell-identity.json` persist the identity independently of later selection or
+post-exit removal. Each checkpoint/report requires consistent identity evidence.
+Neither successful commands nor visual verdicts can erase an identity failure.
+
+`terminal_acceptance_test` now has eleven groups: the three original development
+protocol groups and eight managed/direct-bundle groups. It uses labelled release
+assembly fixtures and disposable installation/run homes, including spaces/Unicode.
+The managed replay runs all eleven shared scenarios in the terminal protocol and
+must still end **protocol-only**. Additional checks cover:
+
+- CLI selection without checkout build outputs and with poisoned ambient config/
+  worker overrides; the existing malformed installation-home config and startup
+  file remain untouched.
+- Prepared full-ID/doctor/build provenance, actual managed root/worker/PID and
+  private paths, with stable A identity after selection changes to B and after
+  A is removed following shell exit.
+- Rejection when selection changes before launch, and a real `-ic` execution
+  of the generated startup guard rejecting B when A was expected after preflight.
+- Failed behavior review for altered startup identity records.
+- Missing/non-bundle explicit-entry refusal without fallback and retained failed
+  preparation diagnostics; an explicit direct-bundle entry also records its ID.
+- Tmux command construction preserves the selected entry through the private
+  run record and correctly quotes the space/Unicode run path. That test supplies
+  a fake tmux executable/version and does not claim actual tmux execution.
+
+The initial expanded ten-group suite passed in 21.912 s before adding the tmux
+construction case. Final validation passed five consecutive eleven-group runs
+(55 groups, no retries), 36 Rust tests, formatting and strict locked Clippy.
+Full integration passed native checks and 212 Python cases (211 passed, one
+APFS-specific skip) in 208.873 s. Evidence:
+`target/managed-terminal-validation-mfb37c7h.log`, including six matching tested
+implementation/harness hashes. All guided replays remain **protocol-only**.
+A real CLI preparation using the retained M8b archive is saved in
+`target/managed-terminal-prepare-example-dh0i9l8o/evidence.json` and
+`target/terminal-runs/ghostty-lntgo9fb/`; it remains pending, unlaunched, with no
+GUI screenshot or acceptance verdict. All test installations were disposable.
