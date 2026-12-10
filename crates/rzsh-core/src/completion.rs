@@ -1,6 +1,6 @@
 //! Native providers. No Fish scripts or input command lines are evaluated.
 use crate::{
-    completion_context::{Context, Value, context, options},
+    completion_context::{Context, Value, configured_options, context, options},
     protocol::{self, Candidate, Outcome, Request, Response, Stage},
     syntax,
     terminal::visible,
@@ -376,33 +376,55 @@ fn literal_entries(r: &Request, c: &Context) -> Vec<Entry> {
     let Some((command, after)) = c.words.split_first() else {
         return vec![];
     };
-    if c.command
-        || c.value.is_some()
-        || !c.head.is_empty()
-        || !c.tail.is_empty()
-        || c.prefix.starts_with(b"$")
-    {
+    if c.command || c.prefix.starts_with(b"$") {
         return vec![];
     }
-    let mut entries: Vec<_> = r
-        .completion_rules
-        .iter()
-        .filter(|rule| {
-            rule.command.as_bytes() == command
-                && rule
-                    .after
-                    .iter()
-                    .map(|s| s.as_bytes())
-                    .eq(after.iter().map(Vec::as_slice))
-        })
-        .map(|rule| {
-            (
-                rule.value.as_bytes().to_vec(),
-                rule.description.clone(),
-                "literal",
-            )
-        })
-        .collect();
+    let configured = configured_options(r, command, &c.positionals);
+    if c.value == Some(Value::Configured) {
+        return configured
+            .filter(|(_, name)| Some(*name) == c.configured_option.as_deref())
+            .filter_map(|(rule, _)| {
+                Some((
+                    rule.value.as_ref()?.as_bytes().to_vec(),
+                    rule.description.clone(),
+                    "literal",
+                ))
+            })
+            .collect();
+    }
+    if c.value.is_some() {
+        return vec![];
+    }
+    let mut entries = vec![];
+    if !c.options_ended {
+        entries.extend(
+            configured
+                .filter(|(rule, _)| c.tail.is_empty() || rule.value.is_some())
+                .map(|(rule, name)| {
+                    let description = if rule.value.is_some() {
+                        "Configured option".into()
+                    } else {
+                        rule.description.clone()
+                    };
+                    (name.to_vec(), description, "option")
+                }),
+        );
+    }
+    if !c.head.is_empty() || !c.tail.is_empty() {
+        return entries;
+    }
+    entries.extend(
+        r.completion_rules
+            .iter()
+            .filter(|rule| rule.option.is_none() && rule.matches(command, after))
+            .filter_map(|rule| {
+                Some((
+                    rule.value.as_ref()?.as_bytes().to_vec(),
+                    rule.description.clone(),
+                    "literal",
+                ))
+            }),
+    );
     if command == b"docker"
         && !r
             .disabled_completion_providers
@@ -793,11 +815,13 @@ fn candidates(r: &Request, c: &Context, entries: Vec<Entry>) -> Vec<Candidate> {
             continue;
         }
         let label = visible(&name);
-        let value = if !c.head.is_empty() && name.starts_with(b"~/") && expand_home(c) {
-            [&r.home[..], &name[1..]].concat()
-        } else {
-            name.clone()
-        };
+        let value =
+            if kind != "literal" && !c.head.is_empty() && name.starts_with(b"~/") && expand_home(c)
+            {
+                [&r.home[..], &name[1..]].concat()
+            } else {
+                name.clone()
+            };
         let word = [&c.head[..], &value[..], &c.tail[..]].concat();
         let insert = if kind == "variable" {
             [&c.head[..], &name[..], &c.tail[..]].concat()

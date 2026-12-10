@@ -15,7 +15,8 @@ record_directories = false # Opt-in prompt-observed paths; recent-directory has 
 
 # [[completion_rules]]
 # command = "deployctl"
-# after = ["deploy", "--target"]
+# after = ["deploy"]
+# option = "--target" # Omit value to declare a flag
 # value = "staging blue"
 # description = "Staging environment"
 

@@ -1,5 +1,5 @@
 //! Lexical argument roles for completion. Never evaluate shell input.
-use crate::{protocol::Request, syntax};
+use crate::{completion_rules::CompletionRule, protocol::Request, syntax};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Value {
@@ -11,6 +11,7 @@ pub enum Value {
     Ref,
     Host,
     Opaque,
+    Configured,
 }
 
 /// One declaration supplies both name candidates and the following value role.
@@ -347,10 +348,35 @@ pub fn options(command: &[u8], subcommand: &[u8]) -> impl Iterator<Item = &'stat
     })
 }
 
-pub fn option(command: &[u8], subcommand: &[u8], name: &[u8]) -> Option<Value> {
+fn option_spec(command: &[u8], subcommand: &[u8], name: &[u8]) -> Option<&'static OptionSpec> {
     options(command, subcommand)
         .find(|spec| spec.names.iter().any(|alias| alias.as_bytes() == name))
-        .and_then(|spec| spec.value)
+}
+
+pub fn option(command: &[u8], subcommand: &[u8], name: &[u8]) -> Option<Value> {
+    option_spec(command, subcommand, name).and_then(|spec| spec.value)
+}
+
+pub(crate) fn configured_options<'a>(
+    r: &'a Request,
+    command: &'a [u8],
+    positionals: &'a [Vec<u8>],
+) -> impl Iterator<Item = (&'a CompletionRule, &'a [u8])> {
+    let subcommand = positionals.first().map(Vec::as_slice).unwrap_or_default();
+    r.completion_rules.iter().filter_map(move |rule| {
+        let name = rule.option.as_deref()?.as_bytes();
+        (rule.matches(command, positionals) && option_spec(command, subcommand, name).is_none())
+            .then_some((rule, name))
+    })
+}
+
+fn option_role(r: &Request, command: &[u8], positionals: &[Vec<u8>], name: &[u8]) -> Option<Value> {
+    let subcommand = positionals.first().map(Vec::as_slice).unwrap_or_default();
+    option(command, subcommand, name).or_else(|| {
+        configured_options(r, command, positionals)
+            .any(|(rule, spelling)| spelling == name && rule.value.is_some())
+            .then_some(Value::Configured)
+    })
 }
 
 pub struct Context {
@@ -364,6 +390,7 @@ pub struct Context {
     pub positionals: Vec<Vec<u8>>,
     pub values: Vec<(Vec<u8>, Vec<u8>)>,
     pub value: Option<Value>,
+    pub configured_option: Option<Vec<u8>>,
     pub options_ended: bool,
     pub unsafe_context: bool,
     pub used_features: Vec<Vec<u8>>,
@@ -608,6 +635,7 @@ pub fn context(r: &Request) -> Context {
         positionals: vec![],
         values: vec![],
         value: None,
+        configured_option: None,
         options_ended: false,
         unsafe_context,
         used_features: vec![],
@@ -622,13 +650,7 @@ pub fn context(r: &Request) -> Context {
             c.options_ended = true;
         } else if !c.options_ended && word.starts_with(b"-") {
             let (name, inline) = word.split_once_byte(b'=');
-            if option(
-                cmd,
-                c.positionals.first().map(Vec::as_slice).unwrap_or(b""),
-                name,
-            )
-            .is_some()
-            {
+            if option_role(r, cmd, &c.positionals, name).is_some() {
                 if let Some(value) = inline {
                     c.values.push((name.to_vec(), value.to_vec()));
                 } else {
@@ -640,7 +662,12 @@ pub fn context(r: &Request) -> Context {
         }
     }
     let sub = c.positionals.first().map(Vec::as_slice).unwrap_or(b"");
-    c.value = pending.as_deref().and_then(|name| option(cmd, sub, name));
+    if let Some(name) = pending {
+        c.value = option_role(r, cmd, &c.positionals, &name);
+        if c.value == Some(Value::Configured) {
+            c.configured_option = Some(name);
+        }
+    }
     if cmd == b"ssh"
         && c.value.is_none()
         && !c.options_ended
@@ -670,7 +697,7 @@ pub fn context(r: &Request) -> Context {
             ended = true;
         } else if !ended && !token.dynamic {
             let (name, inline) = token.value.split_once_byte(b'=');
-            if option(cmd, sub, name).is_some() {
+            if option_role(r, cmd, &c.positionals, name).is_some() {
                 if let Some(value) = inline {
                     c.values.push((name.to_vec(), value.to_vec()));
                 } else {
@@ -679,14 +706,27 @@ pub fn context(r: &Request) -> Context {
             }
         }
     }
-    if c.value.is_none() && !c.options_ended {
+    if c.value.is_none() && !c.options_ended && !redirection {
         let (name, inline) = c.prefix.split_once_byte(b'=');
         if let Some(value) = inline
-            && let Some(kind) = option(cmd, sub, name)
+            && let Some(kind) = option_role(r, cmd, &c.positionals, name)
+            && (kind != Value::Configured || name.starts_with(b"--"))
         {
             c.value = Some(kind);
+            if kind == Value::Configured {
+                c.configured_option = Some(name.to_vec());
+            }
             c.head = [name, b"="].concat();
             c.prefix = value.to_vec();
+        } else if c.prefix.len() > 2
+            && c.prefix[0] == b'-'
+            && c.prefix[1].is_ascii_alphanumeric()
+            && option_role(r, cmd, &c.positionals, &c.prefix[..2]) == Some(Value::Configured)
+        {
+            // Short options take an attached value verbatim, including '='.
+            c.value = Some(Value::Configured);
+            c.head = c.prefix.drain(..2).collect();
+            c.configured_option = Some(c.head.clone());
         }
     }
     if redirection {

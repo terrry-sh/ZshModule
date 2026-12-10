@@ -190,6 +190,85 @@ alias -g SIMPLE=EXPANDED
             self.assertEqual(shell.submit().status, 0)
             self.assertEqual(argv.read_bytes(), b'deploy\0--target\0SIMPLE\0')
 
+    def test_configured_options_scope_file_fallback_and_replacement(self):
+        rules = [
+            dict(command='deployctl', after=['deploy'], option='--dry-run',
+                 description='Preview deployment'),
+            *(dict(command='deployctl', after=['deploy'], option=name, value='staging blue')
+              for name in ('--target', '-t')),
+            dict(command='deployctl', after=['deploy'], option='--target', value='~/staging'),
+            dict(command='git', after=['commit'], option='-m', value='staging message'),
+        ]
+        (self.root / 'stage-file').touch()
+        cases = [
+            (b'deployctl deploy --d<@>', ['--dry-run'], b'--dry-run'),
+            (b'env MODE=dev deployctl deploy --dry-run --ta<@>OLD=old next',
+             ['--target'], b'--target=old'),
+            (b'deployctl deploy -t staging --ta<@>', ['--target'], b'--target'),
+            (b'deployctl deploy --target st<@>OLD next', ['staging blue'], b"'staging blue'"),
+            (b'deployctl deploy --target=st<@>OLD next', ['staging blue'], b"'--target=staging blue'"),
+            (b'deployctl deploy -tst<@>OLD next', ['staging blue'], b"'-tstaging blue'"),
+            (b'deployctl deploy -t st<@>', ['staging blue'], b"'staging blue'"),
+            (b"deployctl deploy '--target=~/st<@>'", ['~/staging'], b"'--target=~/staging'"),
+            (b'deployctl status --ta<@>', [], None),
+            (b'deployctl deploy -- --ta<@>', [], None),
+            (b'deployctl deploy --dry-run=st<@>', [], None),
+            (b'deployctl deploy --target nosuch<@>', [], None),
+            (b'deployctl deploy --dry-run st<@>', ['stage-file'], b'stage-file'),
+            (b'deployctl deploy --target blue > st<@>', ['stage-file'], b'stage-file'),
+            (b'git commit -m st<@>', [], None),
+        ]
+        for marked, labels, insert in cases:
+            with self.subTest(line=marked):
+                cursor = marked.index(b'<@>')
+                line = marked.replace(b'<@>', b'')
+                result = request(self.root, line, env=self.env, cursor=cursor,
+                                 completion_rules=rules)
+                candidates = result['candidates']
+                self.assertEqual([c['label'] for c in candidates], labels)
+                if insert is not None:
+                    (candidate,) = candidates
+                    start = line.rfind(b' ', 0, cursor) + 1
+                    end = line.find(b' ', cursor)
+                    self.assertEqual((candidate['start'], candidate['end']),
+                                     (start, len(line) if end == -1 else end))
+                    self.assertEqual(bytes(candidate['insert']), insert)
+
+    def test_configured_option_inserts_literal_argv_and_rejects_conflicting_reload(self):
+        config = '''
+suggestions = false
+[[completion_rules]]
+command = "deployctl"
+after = ["deploy"]
+option = "--target"
+value = "staging 'blue' $(print SUBSTITUTION)"
+description = "Configured target"
+'''
+        init = r'''deployctl() { printf '%s\0' "$@" > "$RZSH_CONFIG_DIR/option-argv"; }'''
+        with Session(self.id(), config=config, init=init) as shell:
+            config_dir = shell.root / 'config/rzsh'
+            (config_dir / 'config.toml').write_text(config + '''
+[[completion_rules]]
+command = "deployctl"
+after = ["deploy"]
+option = "--target"
+''')
+            result = shell.capture('rzsh-config reload')
+            self.assertNotEqual(result.status, 0)
+            self.assertIn(b'conflicting option roles', result.stderr)
+            draft = 'deployctl deploy --target=st'
+            shell.type(draft + 'OLD --keep')
+            shell.send(b'\x1b[D' * len('OLD --keep'))
+            shell.press('Tab')
+            shell.expect_screen(lambda s: any('Configured target' in row for row in s.display),
+                                'last good configured option value')
+            shell.press('Enter')
+            argv = config_dir / 'option-argv'
+            self.assertFalse(argv.exists())
+            self.assertEqual(shell.submit().status, 0)
+            self.assertEqual(argv.read_bytes(),
+                             b"deploy\0--target=staging 'blue' $(print SUBSTITUTION)\0--keep\0")
+
     def test_docker_static_completion_stages_exact_arguments_without_running_docker(self):
         worker_call = self.root / 'docker-worker-call'
         self.fake('docker', 'touch ' + shlex.quote(str(worker_call)))

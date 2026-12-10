@@ -4,8 +4,11 @@ ROOT=pathlib.Path(__file__).resolve().parent.parent
 INFO=json.loads((ROOT/'target/build-info.json').read_text())
 PROTOCOL=INFO['worker_protocol']
 WORKER=ROOT/'target'/INFO['profile']/'rzsh-worker'
-def request(cwd,line,kind='complete',home=None,env=None,cursor=None,disabled_providers=None):
+def request(cwd,line,kind='complete',home=None,env=None,cursor=None,disabled_providers=None,
+            completion_rules=None):
     obj=dict(version=PROTOCOL,id=7,kind=kind,cwd=list(os.fsencode(cwd)),line=list(line),cursor=len(line) if cursor is None else cursor,commands=[list(b'custom-func')],variables=[list(b'FOO')],path=[],home=list(os.fsencode(home or cwd)),disabled_completion_providers=disabled_providers or [])
+    if completion_rules is not None:
+        obj['completion_rules'] = completion_rules
     data=json.dumps(obj).encode();p=subprocess.run([str(WORKER)],input=struct.pack('>I',len(data))+data,capture_output=True,timeout=3,env=env)
     if len(p.stdout)<4: raise AssertionError(p.stderr)
     frames = []

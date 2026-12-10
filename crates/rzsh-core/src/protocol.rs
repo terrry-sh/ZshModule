@@ -170,6 +170,20 @@ mod tests {
             decode_request(rules).unwrap_err().outcome,
             Outcome::InvalidData
         );
+        let mut rules = request.clone();
+        rules["completion_rules"] = serde_json::json!([
+            {"command": "deployctl", "option": "--dry-run"},
+            {"command": "deployctl", "option": "-t", "value": "staging"}
+        ]);
+        assert!(decode_request(rules.clone()).is_ok());
+        for invalid_name in ["--", "--target=staging", "-tt", "--space here"] {
+            let mut invalid = rules.clone();
+            invalid["completion_rules"][0]["option"] = invalid_name.into();
+            assert_eq!(
+                decode_request(invalid).unwrap_err().outcome,
+                Outcome::InvalidData
+            );
+        }
         let mut missing = request;
         missing
             .as_object_mut()

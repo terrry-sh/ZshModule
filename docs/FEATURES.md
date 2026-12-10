@@ -63,32 +63,53 @@ cache behavior, malformed replies and raw-byte quoting.
 
 ### User-defined completion rules
 
-Add one `[[completion_rules]]` table per candidate to `config.toml`:
+Add one `[[completion_rules]]` table per candidate to `config.toml`. Use
+`option` to declare a flag or supply a value for a named option:
 
 ```toml
 [[completion_rules]]
 command = "deployctl"
-after = ["deploy", "--target"]
+after = ["deploy"]
+option = "--target"
 value = "staging blue"
 description = "Staging environment"
+
+[[completion_rules]]
+command = "deployctl"
+after = ["deploy"]
+option = "--dry-run"
+description = "Preview the deployment"
 ```
 
-Here, `deployctl deploy --target sta<Tab>` offers `staging blue`. `command`
-matches the literal command name; `after` matches the exact preceding
-arguments in the current command, excluding shell redirections and any
-supported wrapper. Omit `after` or set it to `[]` for the first argument.
-`description` is optional. The editor replaces the active token with one quoted
-Zsh argument, including spaces and metacharacters literally. Arguments after
-the edited token stay in place. The rules don't run scripts or evaluate draft
-input. Recognized built-in option-value roles keep their own completion behavior.
+Here, `deployctl deploy --ta<Tab>` offers `--target`, and both `--target sta<Tab>`
+and `--target=sta<Tab>` offer `staging blue`. A short option such as `-t` supports
+both `-t sta<Tab>` and `-tsta<Tab>`. Use one table per spelling and value.
+Options with values require an argument and offer the configured choices in
+that position. Omit `value` to declare a flag.
+
+For option rules, `after` matches the exact preceding positional words, such as
+a subcommand path. Options and recognized option values can occur between those
+words. Omit `option` to supply a positional candidate using the original rule
+format, where `after` matches all preceding arguments, including options.
+Omit `after` or set it to `[]` for the first position. Both forms exclude shell
+redirections and any supported wrapper. Option rules stop at `--`, and options
+defined in the built-in option schema keep their own behavior.
+
+`description` is optional. The editor quotes a configured value as one literal
+Zsh argument, including spaces and metacharacters, and leaves arguments after
+the edited token in place. Rules are static data. Rebuild the editor and worker
+together to use the option rule format.
 
 Use `rzsh-config reload` to apply changes. Invalid rules leave the last good
 configuration active. Rules are limited to 128 entries and 32 KiB of text.
 Command names are at most 64 ASCII letters, digits, dots, underscores or
 hyphens and cannot start with `-`. Each rule accepts up to eight preceding
 arguments of 128 bytes each, a nonempty value of at most 256 bytes, and an
-optional description of at most 160 bytes. Control characters and duplicate
-command/argument/value combinations are rejected.
+optional description of at most 160 bytes. An option is either a dash and one
+ASCII letter or digit, or a double dash followed by an ASCII letter or digit
+and then letters, digits, underscores or hyphens, up to 64 bytes total.
+Control characters, duplicate definitions and conflicting flag and value
+definitions for the same option in one scope are rejected.
 
 ### Docker completion
 

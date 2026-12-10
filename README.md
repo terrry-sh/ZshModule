@@ -163,8 +163,8 @@ This applies to completion and provider suggestions, not Git prompt status or
 commands you execute. Shell/files remain available under the existing context
 rules. `rzsh-config help` lists effective states; reload with `rzsh-config reload`.
 Module and worker now use protocol 3; rebuild them together.
-Add `[[completion_rules]]` to offer your own literal argument values with
-descriptions; see the [rule format](docs/FEATURES.md#user-defined-completion-rules).
+Add `[[completion_rules]]` for custom flags, option values and positional
+candidates. See the [rule format](docs/FEATURES.md#user-defined-completion-rules).
 
 Option names and value roles share a schema for Git/Cargo/SSH. The latest
 F6c slice adds scoped Git restore/rebase/branch flags and preserves literal

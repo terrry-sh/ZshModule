@@ -42,12 +42,16 @@ and explicit search. Opt-in Tab insertion adds sole-match insertion and safe
 shared-prefix extension. Idle highlighting for clearly missing initial literal
 commands uses Zsh's name tables and a bounded filesystem check.
 The same worker flags clearly invalid literal input and output redirections.
-Declarative user-defined argument completions and a static Docker family are
-available through the same completion pager.
+The same pager offers Docker candidates and declarative user-defined positional
+arguments, subcommand-scoped flags and option values.
 
-| Next slice | Acceptance criteria |
+| Remaining completion work | Acceptance criteria |
 |---|---|
-| Completion coverage | Broaden command families and contextual values while keeping discovery behavior explicit. Verify replacements by checking the arguments Zsh actually receives. |
+| File rules | Let a rule select files, directories or specific extensions for an argument position. Keep redirection completion independent. |
+| Option syntax and conditions | Support grouped short options, optional arguments and rules that apply at multiple positions. Define how wrappers inherit command completions. |
+| Definition loading and coverage | Load reusable per-command definitions and broaden common command families. Evaluate manual-page generation for installed tools. |
+| Dynamic candidates | Define bounded, opt-in discovery with predictable inputs and timeout behavior. Verify replacements by checking the arguments Zsh actually receives. |
+| Matching and pager | Compare Fish's candidate ranking and navigation on large, mixed result sets. Preserve exact edits through filtering, selection and undo. |
 
 Development validation on 2026-09-14: optimized build, formatting, Clippy and the
 full existing Rust test suite pass. The full integration run contains 71 cases:
