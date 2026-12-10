@@ -92,7 +92,8 @@ Expansion is undoable and expanded commands enter Zsh history.
 | Alt-I | Inspect input with Zsh's parser; edits clear the diagnostic |
 | Ctrl-U / Ctrl-K / Ctrl-W, Ctrl-Y | Kill before/after cursor or previous word; yank |
 | Ctrl-_ or Ctrl-Z / Alt-/ | Undo / redo in the editor |
-| Tab / Shift-Tab | Open or navigate completions; typing filters the menu |
+| Tab / Shift-Tab | Open completions (Shift-Tab starts with search open) or cycle candidates |
+| Page Up / Page Down, Ctrl-S | Page through completions or toggle explicit search; typing also filters |
 | Enter / Right in menu | Insert selected completion; press Enter again to execute |
 | Escape / Ctrl-G | Dismiss menu/history search or cancel pending completion |
 | Alt-Enter | Insert a newline; Enter also continues incomplete Zsh syntax |
@@ -122,15 +123,23 @@ commands taking at least one second, root and SSH indicators. Themes target
 dark/light terminals; `ascii = true` changes the prompt marker. Wide input wraps;
 long prompt headers and menu descriptions are clipped to the terminal width.
 `rzsh-probe --json 'echo )'` exposes parse diagnostics for development tools.
+Highlighting underlines unfinished simple quotes, clearly missing literal
+commands, and clearly invalid literal redirection targets on the primary
+prompt. Use `Alt-I` for a Zsh parser diagnostic on more complex drafts.
 
 Completion uses shell command/variable names, executable PATH entries, files,
-Git refs/remotes/paths, Cargo metadata, rustup lists, installed Homebrew formulae
-and SSH aliases/known hosts. A bounded 750 ms cache accelerates repeated requests.
+Git refs/remotes/paths, Cargo metadata, rustup lists, installed Homebrew formulae,
+SSH aliases/known hosts, and Docker commands, flags, and container names for
+`docker container inspect`. A bounded 750 ms cache accelerates repeated requests.
 Use Alt-X → `complete-refresh` to bypass cached candidates for the current input
 (dismiss an open completion menu first). It has no default binding.
 It runs explicit provider commands in a separate
 worker with a one-second deadline. It never evaluates the command being edited.
 Providers are an initial subset, not the full Fish completion collection.
+
+Set `completion_auto_insert = true` for Fish-style Tab: insert one match or
+extend a safe shared prefix before opening the pager. Shift-Tab opens search
+without changing the draft. The default is menu-first.
 
 Disable selected built-ins in `config.toml`, for example:
 
@@ -138,11 +147,13 @@ Disable selected built-ins in `config.toml`, for example:
 disabled_completion_providers = ["brew", "ssh"]
 ```
 
-IDs are `git`, `cargo`, `rustup`, `brew`, `ssh` (all enabled by default).
+IDs are `git`, `cargo`, `rustup`, `brew`, `ssh`, `docker` (all enabled by default).
 This applies to completion and provider suggestions, not Git prompt status or
 commands you execute. Shell/files remain available under the existing context
 rules. `rzsh-config help` lists effective states; reload with `rzsh-config reload`.
 Module and worker now use protocol 3; rebuild them together.
+Add `[[completion_rules]]` to offer your own literal argument values with
+descriptions; see the [rule format](docs/FEATURES.md#user-defined-completion-rules).
 
 Option names and value roles share a schema for Git/Cargo/SSH. The latest
 F6c slice adds scoped Git restore/rebase/branch flags and preserves literal

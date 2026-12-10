@@ -16,6 +16,8 @@ pub struct Request {
     pub path: Vec<u8>,
     pub home: Vec<u8>,
     pub disabled_completion_providers: Vec<crate::providers::Provider>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completion_rules: Vec<crate::completion_rules::CompletionRule>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Candidate {
@@ -89,7 +91,8 @@ pub fn decode_request(value: serde_json::Value) -> Result<Request, Response> {
                 if crate::providers::Provider::validate_disabled(
                     &request.disabled_completion_providers,
                 )
-                .is_ok() =>
+                .is_ok()
+                    && crate::completion_rules::validate(&request.completion_rules).is_ok() =>
             {
                 return Ok(request);
             }
@@ -157,6 +160,16 @@ mod tests {
             assert_eq!(response.id, 7);
             assert_eq!(response.outcome, Outcome::InvalidData);
         }
+        let mut rules = request.clone();
+        rules["completion_rules"] = serde_json::json!([
+            {"command": "deployctl", "after": ["deploy", "--target"], "value": "staging blue"}
+        ]);
+        assert!(decode_request(rules.clone()).is_ok());
+        rules["completion_rules"][0]["value"] = "bad\u{0}value".into();
+        assert_eq!(
+            decode_request(rules).unwrap_err().outcome,
+            Outcome::InvalidData
+        );
         let mut missing = request;
         missing
             .as_object_mut()

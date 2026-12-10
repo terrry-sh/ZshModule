@@ -5,6 +5,19 @@ visual acceptance and longer daily use remain separate release gates.
 
 ## F1: contextual completion
 
+The completion pager displays six candidates at a time. Page Up/Down moves
+through matching candidates; Ctrl-S opens or closes explicit search, and
+Shift-Tab from the editor opens completion with search already active. Typing
+filters candidates by label or description, and pasting in explicit search
+filters the list without editing the command. Closing search clears the filter;
+Escape dismisses the pager and leaves the command unchanged.
+
+With `completion_auto_insert = true`, Tab inserts a sole match at the end of
+the replacement range, or extends a shared unquoted ASCII prefix and keeps the
+pager open. Tab falls back to the pager for mid-token edits, ambiguous quoting,
+and provider errors. Shift-Tab and `complete-refresh` always go through the
+pager. Prefix insertion and subsequent selection are separate undo steps.
+
 The worker classifies literal words without evaluating shell input. A candidate
 replaces the entire active token (start..end byte offsets), quoting its logical
 value for Zsh. Surrounding arguments and whitespace remain intact. Comma feature
@@ -47,6 +60,52 @@ includes are skipped. No Match/exec evaluation occurs.
 tests/completion_context_test.py checks candidates, ranges and arguments parsed
 or executed by the built Zsh. Existing worker tests cover cancellation, timeouts,
 cache behavior, malformed replies and raw-byte quoting.
+
+### User-defined completion rules
+
+Add one `[[completion_rules]]` table per candidate to `config.toml`:
+
+```toml
+[[completion_rules]]
+command = "deployctl"
+after = ["deploy", "--target"]
+value = "staging blue"
+description = "Staging environment"
+```
+
+Here, `deployctl deploy --target sta<Tab>` offers `staging blue`. `command`
+matches the literal command name; `after` matches the exact preceding
+arguments in the current command, excluding shell redirections and any
+supported wrapper. Omit `after` or set it to `[]` for the first argument.
+`description` is optional. The editor replaces the active token with one quoted
+Zsh argument, including spaces and metacharacters literally. Arguments after
+the edited token stay in place. The rules don't run scripts or evaluate draft
+input. Recognized built-in option-value roles keep their own completion behavior.
+
+Use `rzsh-config reload` to apply changes. Invalid rules leave the last good
+configuration active. Rules are limited to 128 entries and 32 KiB of text.
+Command names are at most 64 ASCII letters, digits, dots, underscores or
+hyphens and cannot start with `-`. Each rule accepts up to eight preceding
+arguments of 128 bytes each, a nonempty value of at most 256 bytes, and an
+optional description of at most 160 bytes. Control characters and duplicate
+command/argument/value combinations are rejected.
+
+### Docker completion
+
+The `docker` provider offers static first arguments (including `compose`,
+`container` and `image`), common subcommands, and selected flags. For example,
+`docker compose up --de<Tab>` offers `--detach` without requiring Docker.
+
+In a supported `docker container inspect` operand position, the worker runs
+`docker container ls --all --format '{{json .Names}}'` to complete names of
+running and stopped containers. It uses the configured Docker context and the
+usual worker deadline. It never runs `inspect`, forwards no options from the
+draft, and skips discovery when editing a flag or a `--format` value, or in a
+command with unsupported options (including explicit Docker host/context
+overrides). Already typed names on either side of the cursor are skipped. File candidates
+remain available through the normal fallback. Disable both static and discovery
+candidates with `disabled_completion_providers = ["docker"]`; user rules for
+`docker` remain available.
 
 ### Completion feedback and refresh (F6a)
 
@@ -92,8 +151,8 @@ In the top-level `config.toml`, set:
 disabled_completion_providers = ["brew", "ssh"]
 ```
 
-The default `[]` enables all five built-ins. IDs are case-sensitive `git`,
-`cargo`, `rustup`, `brew`, `ssh`; unknown IDs, duplicates and non-array/non-string
+The default `[]` enables all built-ins. IDs are case-sensitive `git`,
+`cargo`, `rustup`, `brew`, `ssh`, `docker`; unknown IDs, duplicates and non-array/non-string
 values are rejected. `rzsh-config show` includes the canonical policy and
 `rzsh-config help` lists each provider's effective state, including the global
 `completions = false` override. Invalid reloads preserve the last-good settings;
@@ -540,6 +599,29 @@ because Zsh's fcntl path can block; normal prompt imports still apply. Snapshots
 are bounded to 10,001 Zsh slots, including the current input slot.
 
 ## F4: explicit syntax inspection
+
+Live highlighting flags unfinished simple single or double quotes in primary
+drafts. It uses the existing lexer and does not attempt to diagnose nested
+substitutions or other complex Zsh syntax while typing. The explicit inspection
+below still delegates to Zsh's parser.
+
+After a short idle pause, the initial literal command in a simple primary
+draft is underlined if clearly missing. Zsh's alias, builtin, function,
+reserved-word and command-hash tables are checked first. A bounded worker
+checks Zsh's own `path` array, including relative and current-directory
+entries, without running the command. With `AUTO_CD`, it also checks the
+working directory and `cdpath`. Ambiguous drafts, existing but nonexecutable
+paths, failed worker requests, and sessions with named-variable directory
+changes (`AUTO_CD` plus `CDABLE_VARS`), spelling correction, or a
+command-not-found handler remain unmarked by this check.
+
+Simple `<`, `>` and `>>` redirections are checked in the same idle worker.
+The target is underlined for a missing input file, an output whose parent is
+missing or not a directory, or an attempt to write to a directory. A new
+output file in an existing directory is left unmarked. The worker checks
+metadata and never opens or creates the target. Expansions, aliases that can
+rewrite the draft, descriptor operations, heredocs, and compound drafts are
+left to Zsh. This check does not predict permissions or `CLOBBER` behavior.
 
 Alt-I or inspect-input in the action picker calls the existing parse-only probe
 on the host thread. Complete input shows a confirmation row. Invalid input shows

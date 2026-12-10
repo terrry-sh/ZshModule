@@ -156,7 +156,7 @@ def macho_requirements(bundle):
     return dict(platform='darwin', architecture='arm64', minimum_macos=minimum,
                 python='>=3.9 on PATH (standard library only; installed separately)',
                 launcher='/bin/bash', system_libraries=sorted(dependencies),
-                optional_providers=['git', 'cargo', 'rustup', 'brew', 'ssh'],
+                optional_providers=['git', 'cargo', 'rustup', 'brew', 'ssh', 'docker'],
                 shell_functions='not bundled; FPATH is confined to the empty bundled directory',
                 macho_components=components)
 

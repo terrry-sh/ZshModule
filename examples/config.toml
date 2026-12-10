@@ -4,12 +4,19 @@ ascii = false
 suggestions = true
 highlighting = true
 completions = true
-# Built-in IDs: git, cargo, rustup, brew, ssh. Shell/files stay available.
+completion_auto_insert = false # Insert a sole match or extend a shared prefix on Tab
+# Built-in IDs: git, cargo, rustup, brew, ssh, docker. Shell/files stay available.
 # Applies to Tab and provider suggestions, not Git prompt discovery.
 disabled_completion_providers = []
 history_match = "substring" # substring or fuzzy; Alt-F toggles inside history
 history_directory = false # Alt-D toggles inside history
 record_directories = false # Opt-in prompt-observed paths; recent-directory has no default key
+
+# [[completion_rules]]
+# command = "deployctl"
+# after = ["deploy", "--target"]
+# value = "staging blue"
+# description = "Staging environment"
 
 [abbreviations.gs]
 expansion = "git status"

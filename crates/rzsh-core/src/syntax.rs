@@ -8,7 +8,104 @@ pub struct Token {
     pub quoted: bool,
     pub dynamic: bool,
     pub kind: u8,
+    pub open_quote: Option<usize>,
 }
+
+pub(crate) const LIVE_CHECK_MAX_DRAFT: usize = 4096;
+
+/// The initial literal command word of a simple primary draft. Leave shell
+/// prefixes, expansions, definitions and other ambiguous forms to Zsh.
+pub(crate) fn literal_command(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+    if bytes.len() > LIVE_CHECK_MAX_DRAFT || bytes.contains(&b'\n') {
+        return None;
+    }
+    let start = bytes.iter().position(|b| !matches!(b, b' ' | b'\t'))?;
+    let end = bytes[start..]
+        .iter()
+        .position(|b| matches!(b, b' ' | b'\t'))
+        .map_or(bytes.len(), |len| start + len);
+    let name = &bytes[start..end];
+    if name.len() > 256
+        || name.starts_with(b"-")
+        || !name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(b))
+        || bytes[end..]
+            .iter()
+            .find(|b| !matches!(b, b' ' | b'\t'))
+            .is_some_and(|b| matches!(b, b'(' | b'{'))
+    {
+        return None;
+    }
+    Some(start..end)
+}
+
+pub(crate) struct LiteralRedirection<'a> {
+    pub range: std::ops::Range<usize>,
+    pub path: &'a [u8],
+    pub output: bool,
+}
+
+pub(crate) fn literal_redirections(
+    bytes: &[u8],
+    mut may_expand: impl FnMut(&Token) -> bool,
+) -> Vec<LiteralRedirection<'_>> {
+    if bytes.len() > LIVE_CHECK_MAX_DRAFT
+        || bytes.contains(&b'\n')
+        || !bytes.iter().any(|b| matches!(b, b'<' | b'>'))
+    {
+        return vec![];
+    }
+    let tokens = lex_tokens(bytes);
+    let tokens = tokens.split(|t| t.kind == 4).next().unwrap_or_default();
+    if !tokens
+        .first()
+        .is_some_and(|t| t.command && literal_command(&bytes[..t.end]) == Some(t.start..t.end))
+        || tokens.len() > 64
+        || tokens.iter().any(|t| {
+            t.dynamic
+                || t.open_quote.is_some()
+                || (t.kind == 3 && !matches!(t.value.as_slice(), b"<" | b">" | b">>"))
+                || may_expand(t)
+        })
+        || tokens.last().is_some_and(|t| t.kind == 3)
+    {
+        return vec![];
+    }
+    let mut redirections = Vec::new();
+    for pair in tokens.windows(2) {
+        let [operator, target] = pair else {
+            unreachable!()
+        };
+        if operator.kind != 3 {
+            continue;
+        }
+        if target.kind == 3 {
+            return vec![];
+        }
+        let raw = &bytes[target.start..target.end];
+        let path = match raw {
+            [b'\'', path @ .., b'\''] if !path.contains(&b'\'') => path,
+            [b'"', path @ .., b'"'] if !path.iter().any(|b| b"\"\\$`!".contains(b)) => path,
+            _ if raw
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(b)) =>
+            {
+                raw
+            }
+            _ => continue,
+        };
+        if !path.iter().any(u8::is_ascii_control) {
+            redirections.push(LiteralRedirection {
+                range: target.start..target.end,
+                path,
+                output: operator.value != b"<",
+            });
+        }
+    }
+    redirections
+}
+
 fn lex_tokens(bytes: &[u8]) -> Vec<Token> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -35,6 +132,7 @@ fn lex_tokens(bytes: &[u8]) -> Vec<Token> {
                 quoted: false,
                 dynamic: false,
                 kind: 4,
+                open_quote: None,
             });
             continue;
         }
@@ -58,11 +156,13 @@ fn lex_tokens(bytes: &[u8]) -> Vec<Token> {
                 quoted: false,
                 dynamic: false,
                 kind: 3,
+                open_quote: None,
             });
             continue;
         }
         let mut value = Vec::new();
         let mut quote = 0;
+        let mut quote_start = 0;
         let mut quoted = false;
         let mut dynamic = false;
         while i < bytes.len() {
@@ -82,6 +182,7 @@ fn lex_tokens(bytes: &[u8]) -> Vec<Token> {
             if c == b'\'' || c == b'"' {
                 if quote == 0 {
                     quote = c;
+                    quote_start = i;
                     quoted = true;
                     i += 1;
                     continue;
@@ -113,6 +214,8 @@ fn lex_tokens(bytes: &[u8]) -> Vec<Token> {
             } else {
                 0
             },
+            // The lexer does not model nested substitutions or ANSI-C quotes.
+            open_quote: (quote != 0 && !dynamic).then_some(quote_start),
         });
         if redirection {
             redirection = false
@@ -168,6 +271,7 @@ pub fn tokens(bytes: &[u8]) -> Vec<Token> {
             quoted: true,
             dynamic: false,
             kind: 5,
+            open_quote: None,
         });
     }
     ts.sort_by_key(|t| t.start);
@@ -209,6 +313,10 @@ pub fn quote(bytes: &[u8]) -> Vec<u8> {
     {
         return bytes.to_vec();
     }
+    quote_literal(bytes)
+}
+
+pub(crate) fn quote_literal(bytes: &[u8]) -> Vec<u8> {
     let mut out = vec![b'\''];
     for &b in bytes {
         if b == b'\'' {

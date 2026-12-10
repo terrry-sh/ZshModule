@@ -54,7 +54,7 @@ def doctor():
                 term=os.environ.get('TERM', ''), tmux=bool(os.environ.get('TMUX')),
                 config_dir=os.environ.get('RZSH_CONFIG_DIR'),
                 state_dir=os.environ.get('RZSH_STATE_DIR'), checks=checks,
-                providers={name: shutil.which(name) for name in ('git', 'cargo', 'rustup', 'brew', 'ssh')})
+                 providers={name: shutil.which(name) for name in ('git', 'cargo', 'rustup', 'brew', 'ssh', 'docker')})
 
 
 def main():

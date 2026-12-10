@@ -272,6 +272,157 @@ fn cargo_values(
 }
 type Entry = (Vec<u8>, String, &'static str);
 
+fn docker_container_name(name: &[u8]) -> bool {
+    name.len() <= 255
+        && name.first().is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(b))
+}
+
+fn docker_inspect_containers(
+    r: &Request,
+    c: &Context,
+    cwd: &Path,
+    discovery: &mut Discovery,
+) -> Vec<Entry> {
+    let [_, group, subcommand, prior @ ..] = c.words.as_slice() else {
+        return vec![];
+    };
+    if group != b"container"
+        || subcommand != b"inspect"
+        || (!c.prefix.is_empty() && !docker_container_name(&c.prefix))
+    {
+        return vec![];
+    }
+    // Persistent Docker flags may appear after the edited operand, too.
+    // Do not query a different context from the one the draft will use.
+    let suffix = &r.line[c.end..];
+    let tokens = syntax::tokens(suffix);
+    let mut following = Vec::new();
+    let mut end = 0;
+    for token in &tokens {
+        if suffix[end..token.start].contains(&b'\n')
+            || token.kind >= 4
+            || (token.kind == 3 && b";|&".contains(&token.value[0]))
+        {
+            break;
+        }
+        if token.kind == 3 || token.dynamic || token.open_quote.is_some() {
+            return vec![];
+        }
+        following.push(token.value.as_slice());
+        end = token.end;
+    }
+    let mut args = prior
+        .iter()
+        .map(|word| Some(word.as_slice()))
+        .chain(std::iter::once(None))
+        .chain(following.into_iter().map(Some));
+    let mut options = true;
+    let mut used = BTreeSet::new();
+    while let Some(arg) = args.next() {
+        let Some(arg) = arg else { continue };
+        match arg {
+            b"--" if options => options = false,
+            b"--size" | b"-s" if options => {}
+            b"--format" | b"-f" if options => {
+                if args.next().flatten().is_none() {
+                    return vec![];
+                }
+            }
+            _ if options && (arg.starts_with(b"--format=") || arg.starts_with(b"-f=")) => {}
+            _ if docker_container_name(arg) => {
+                used.insert(arg);
+            }
+            _ => return vec![],
+        }
+    }
+    let output = discovery.output(
+        cwd,
+        "docker",
+        &["container", "ls", "--all", "--format", "{{json .Names}}"],
+    );
+    let mut matches = BTreeSet::new();
+    for line in output
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let Ok(names) = serde_json::from_slice::<String>(line) else {
+            discovery.outcome = Outcome::InvalidData;
+            return vec![];
+        };
+        for name in names.split(',').map(str::trim).map(str::as_bytes) {
+            if docker_container_name(name)
+                && !used.contains(name)
+                && name
+                    .get(..c.prefix.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&c.prefix))
+            {
+                matches.insert(name.to_vec());
+                if matches.len() > 500 {
+                    matches.pop_last();
+                }
+            }
+        }
+    }
+    matches
+        .into_iter()
+        .map(|name| (name, "Docker container".into(), "value"))
+        .collect()
+}
+
+fn literal_entries(r: &Request, c: &Context) -> Vec<Entry> {
+    let Some((command, after)) = c.words.split_first() else {
+        return vec![];
+    };
+    if c.command
+        || c.value.is_some()
+        || !c.head.is_empty()
+        || !c.tail.is_empty()
+        || c.prefix.starts_with(b"$")
+    {
+        return vec![];
+    }
+    let mut entries: Vec<_> = r
+        .completion_rules
+        .iter()
+        .filter(|rule| {
+            rule.command.as_bytes() == command
+                && rule
+                    .after
+                    .iter()
+                    .map(|s| s.as_bytes())
+                    .eq(after.iter().map(Vec::as_slice))
+        })
+        .map(|rule| {
+            (
+                rule.value.as_bytes().to_vec(),
+                rule.description.clone(),
+                "literal",
+            )
+        })
+        .collect();
+    if command == b"docker"
+        && !r
+            .disabled_completion_providers
+            .contains(&crate::providers::Provider::Docker)
+    {
+        entries.extend(
+            crate::completion_rules::DOCKER
+                .iter()
+                .filter(|(scope, _, _)| {
+                    scope
+                        .iter()
+                        .map(|s| s.as_bytes())
+                        .eq(after.iter().map(Vec::as_slice))
+                })
+                .map(|(_, value, desc)| (value.as_bytes().to_vec(), (*desc).to_string(), "value")),
+        );
+    }
+    entries
+}
+
 fn expand_home(c: &Context) -> bool {
     // -F~/file is an attached literal argument, not shell word-initial tilde.
     !(c.head == b"-F" && c.words.first().is_some_and(|command| command == b"ssh"))
@@ -282,7 +433,7 @@ fn local_candidates(r: &Request, c: &Context) -> Vec<Candidate> {
         return vec![];
     }
     let cwd = path(&r.cwd);
-    let mut entries: Vec<Entry> = vec![];
+    let mut entries = literal_entries(r, c);
     if c.command && !c.prefix.starts_with(b"$") {
         for name in &r.commands {
             entries.push((name.clone(), "shell command".into(), "command"));
@@ -616,6 +767,7 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
                     entries.clear();
                 }
             }
+            "docker" => entries.extend(docker_inspect_containers(r, c, &cwd, discovery)),
             _ => {}
         }
     }
@@ -649,6 +801,8 @@ fn candidates(r: &Request, c: &Context, entries: Vec<Entry>) -> Vec<Candidate> {
         let word = [&c.head[..], &value[..], &c.tail[..]].concat();
         let insert = if kind == "variable" {
             [&c.head[..], &name[..], &c.tail[..]].concat()
+        } else if kind == "literal" {
+            syntax::quote_literal(&word)
         } else if word.starts_with(b"~/") {
             [b"~/".as_slice(), syntax::quote(&word[2..]).as_slice()].concat()
         } else {
@@ -667,6 +821,100 @@ fn candidates(r: &Request, c: &Context, entries: Vec<Entry>) -> Vec<Candidate> {
     result.truncate(500);
     result
 }
+fn command_presence(r: &Request) -> Outcome {
+    let Some(range) = syntax::literal_command(&r.line) else {
+        return Outcome::InvalidData;
+    };
+    let word = &r.line[range];
+    let name = Path::new(std::ffi::OsStr::from_bytes(word));
+    let cwd = path(&r.cwd);
+    // Search roots here are NUL-separated Zsh array elements. A colon can be
+    // part of a directory name when the user sets the `path` array directly.
+    let search = r
+        .path
+        .split(|&byte| byte == 0)
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| cwd.join(path(dir)).join(name));
+    let explicit = name.is_absolute() || name.starts_with(".") || name.starts_with("..");
+    let lookup = |file: PathBuf| match file.metadata() {
+        // Existing but nonexecutable files are not clearly missing.
+        Ok(_) => Some(Outcome::Success),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            None
+        }
+        Err(_) => Some(Outcome::ProviderFailure),
+    };
+    if explicit {
+        lookup(cwd.join(name)).unwrap_or(Outcome::NoMatches)
+    } else {
+        // For relative names containing a slash, allow either the working
+        // directory or PATH (the latter is possible under Zsh's PATH_DIRS).
+        word.contains(&b'/')
+            .then(|| cwd.join(name))
+            .into_iter()
+            .chain(search)
+            .find_map(lookup)
+            .unwrap_or(Outcome::NoMatches)
+    }
+}
+
+fn invalid_redirection(cwd: &Path, target: &syntax::LiteralRedirection<'_>) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+
+    if target.path.is_empty() {
+        return true;
+    }
+    let file = cwd.join(path(target.path));
+    // These can resolve to different descriptors in the shell and worker.
+    if file.starts_with("/dev/fd") || file.starts_with("/proc") {
+        return false;
+    }
+    match file.metadata() {
+        Ok(metadata) => target.output && metadata.is_dir(),
+        Err(error) if error.kind() == NotADirectory => true,
+        Err(error) if error.kind() == NotFound => {
+            if !target.output || target.path.ends_with(b"/") {
+                return true;
+            }
+            // A missing output is normally creatable. A dangling symlink can
+            // point to a different parent, so leave that case neutral.
+            if file.symlink_metadata().is_ok() {
+                return false;
+            }
+            file.parent().is_some_and(|parent| match parent.metadata() {
+                Ok(metadata) => !metadata.is_dir(),
+                Err(error) => matches!(error.kind(), NotFound | NotADirectory),
+            })
+        }
+        Err(_) => false,
+    }
+}
+
+fn highlight_ranges(r: &Request) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    if r.kind != "redirection-check"
+        && let Some(range) = syntax::literal_command(&r.line)
+        && command_presence(r) == Outcome::NoMatches
+    {
+        ranges.push(range);
+    }
+    if r.kind != "command-check" {
+        let cwd = path(&r.cwd);
+        ranges.extend(
+            syntax::literal_redirections(&r.line, |_| false)
+                .into_iter()
+                .filter(|target| invalid_redirection(&cwd, target))
+                .map(|target| target.range),
+        );
+    }
+    ranges
+}
+
 // Flush exactly one preliminary frame before command-specific discovery. All
 // filesystem and subprocess work remains inside the killable worker group.
 pub fn handle(r: Request, output: &mut impl std::io::Write) -> std::io::Result<()> {
@@ -687,6 +935,11 @@ pub fn handle(r: Request, output: &mut impl std::io::Write) -> std::io::Result<(
         response.outcome = Outcome::InvalidData;
     } else if r.kind == "git" {
         response.text = git_prompt(&path(&r.cwd));
+    } else if matches!(
+        r.kind.as_str(),
+        "command-check" | "redirection-check" | "highlight-check"
+    ) {
+        response.text = serde_json::to_string(&highlight_ranges(&r))?;
     } else if r.kind == "complete" {
         let c = context(&r);
         response.candidates = local_candidates(&r, &c);
@@ -753,6 +1006,7 @@ mod tests {
             path: vec![],
             home: vec![],
             disabled_completion_providers: vec![],
+            completion_rules: vec![],
         };
         let c = context(&r);
         assert!(c.command);

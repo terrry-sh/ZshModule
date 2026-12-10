@@ -16,6 +16,8 @@ pub enum Key {
     Right,
     Up,
     Down,
+    PageUp,
+    PageDown,
     Home,
     End,
     Delete,
@@ -221,6 +223,8 @@ impl Terminal {
                         b"[H" | b"OH" | b"[1~" => Key::Home,
                         b"[F" | b"OF" | b"[4~" => Key::End,
                         b"[3~" => Key::Delete,
+                        b"[5~" => Key::PageUp,
+                        b"[6~" => Key::PageDown,
                         b"[Z" => Key::BackTab,
                         b"[1;3C" | b"[1;5C" => Key::Alt(b'f'),
                         b"[1;3D" | b"[1;5D" => Key::Alt(b'b'),
@@ -338,6 +342,8 @@ pub struct Frame<'a> {
     pub suggestion: &'a [u8],
     pub menu: &'a [String],
     pub highlight: bool,
+    pub highlight_incomplete: bool,
+    pub live_diagnostics: &'a [std::ops::Range<usize>],
     pub light: bool,
     pub diagnostic: Option<&'a std::ops::Range<usize>>,
 }
@@ -449,14 +455,29 @@ impl Frame<'_> {
             let color = tokens
                 .get(token_index)
                 .filter(|t| t.start <= pair[0])
-                .map_or("", |t| match (t.kind, self.light) {
-                    (1, false) => "\x1b[36m",
-                    (1, true) => "\x1b[34m",
-                    (2, false) => "\x1b[33m",
-                    (2, true) => "\x1b[38;5;130m",
-                    (3, _) => "\x1b[35m",
-                    (4 | 5, _) => muted,
-                    _ => "",
+                .map_or("", |t| {
+                    if (self.highlight_incomplete
+                        && t.open_quote.is_some_and(|start| start <= pair[0]))
+                        || self
+                            .live_diagnostics
+                            .iter()
+                            .any(|range| range.contains(&pair[0]))
+                    {
+                        return if self.light {
+                            "\x1b[4;38;5;124m"
+                        } else {
+                            "\x1b[4;38;5;204m"
+                        };
+                    }
+                    match (t.kind, self.light) {
+                        (1, false) => "\x1b[36m",
+                        (1, true) => "\x1b[34m",
+                        (2, false) => "\x1b[33m",
+                        (2, true) => "\x1b[38;5;130m",
+                        (3, _) => "\x1b[35m",
+                        (4 | 5, _) => muted,
+                        _ => "",
+                    }
                 });
             let color = if self
                 .diagnostic
@@ -540,6 +561,8 @@ mod tests {
             suggestion: &[],
             menu: &[],
             highlight: false,
+            highlight_incomplete: true,
+            live_diagnostics: &[],
             light: false,
         }
     }

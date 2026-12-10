@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 pub trait Host {
+    fn command_may_resolve(&self, name: &[u8]) -> bool;
+    fn word_may_expand(&self, word: &[u8], command: bool) -> bool;
     fn probe(&self, bytes: &[u8]) -> i32;
     fn refresh_history(&self) -> u64;
     fn inspect(&self, bytes: &[u8]) -> crate::diagnostics::Inspection;
@@ -75,6 +77,23 @@ fn names(host: &impl Host, key: i32) -> Vec<Vec<u8>> {
     }
     out
 }
+fn command_path(host: &impl Host) -> Option<Vec<u8>> {
+    let mut path = Vec::new();
+    for key in [7, 8] {
+        for index in 0..=64 {
+            let entry = host.value(key, index);
+            if entry.is_empty() {
+                break;
+            }
+            if index == 64 || path.len() + entry.len() >= 16 * 1024 {
+                return None;
+            }
+            path.extend(entry);
+            path.push(0);
+        }
+    }
+    Some(path)
+}
 fn history_snapshot(host: &impl Host) -> Vec<Vec<u8>> {
     (0..10001)
         .map(|i| host.value(2, i))
@@ -128,8 +147,57 @@ fn normalize_paste(bytes: &[u8]) -> Vec<u8> {
         })
         .collect()
 }
+fn insert_completion(b: &mut Buffer, candidate: &Candidate) {
+    let mut insertion = candidate.insert.clone();
+    if candidate.end == b.bytes.len()
+        && candidate.kind != "directory"
+        && candidate.kind != "variable"
+    {
+        insertion.push(b' ');
+    }
+    b.replace(candidate.start..candidate.end, &insertion);
+}
+
+fn extend_completion_prefix(b: &mut Buffer, candidates: &mut [Candidate]) -> bool {
+    let Some(first) = candidates.first() else {
+        return false;
+    };
+    // A byte prefix of quoted or escaped shell source may be incomplete syntax.
+    if b.cursor != first.end {
+        return false;
+    }
+    let typed = &b.bytes[first.start..first.end];
+    let mut prefix = first.insert.as_slice();
+    for candidate in &candidates[1..] {
+        if candidate.start != first.start || candidate.end != first.end {
+            return false;
+        }
+        let shared = prefix
+            .iter()
+            .zip(&candidate.insert)
+            .take_while(|(left, right)| left == right)
+            .count();
+        prefix = &prefix[..shared];
+    }
+    if prefix.len() <= typed.len()
+        || !prefix.starts_with(typed)
+        || !prefix
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_./-".contains(byte))
+    {
+        return false;
+    }
+    let added = prefix.len() - typed.len();
+    b.insert(&prefix[typed.len()..]);
+    for candidate in candidates {
+        candidate.end += added;
+    }
+    true
+}
+
 pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) -> ReadResult {
     let mut cfg = config::current();
+    let mut rules_revision = config::completion_rules_revision();
     let bindings = crate::actions::bindings(&cfg.keybindings).expect("validated configuration");
     let Ok(mut tty) = Terminal::new(fd) else {
         return ReadResult::Eof;
@@ -148,7 +216,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     let mut worker = Client::default();
     let mut id = 1u64;
     let mut pending: Option<(u64, Vec<u8>, usize, &str)> = None;
-    let request = |id, kind: &str, b: &Buffer, disabled: &[crate::providers::Provider]| Request {
+    let request = |id, kind: &str, b: &Buffer, cfg: &config::Config| Request {
         version: crate::protocol::VERSION,
         id,
         kind: kind.into(),
@@ -159,17 +227,18 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         variables: variables.clone(),
         path: path.clone(),
         home: home.clone(),
-        disabled_completion_providers: disabled.to_vec(),
+        disabled_completion_providers: cfg.disabled_completion_providers.clone(),
+        completion_rules: if kind == "complete" {
+            cfg.completion_rules.clone()
+        } else {
+            vec![]
+        },
     };
     let mut render = Renderer::default();
     let mut b = Buffer::default();
     let mut kill = Vec::new();
     let mut git = String::new();
-    if context == 0
-        && worker
-            .request(&request(id, "git", &b, &cfg.disabled_completion_providers))
-            .is_ok()
-    {
+    if context == 0 && worker.request(&request(id, "git", &b, &cfg)).is_ok() {
         pending = Some((id, vec![], 0, "git"));
     }
     let mut history = if flags & 1 != 0 {
@@ -189,10 +258,15 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     let mut directories: Option<crate::recent_directories::Picker> = None;
     let mut menu: Vec<Candidate> = vec![];
     let mut action_menu = false;
+    let mut completion_search = false;
+    let mut completion_tab = false;
+    const COMPLETION_PAGE_SIZE: usize = 6;
     let mut filter = String::new();
     let mut selected = 0;
     let mut notice = String::new();
     let mut inspection: Option<(Vec<u8>, crate::diagnostics::Inspection)> = None;
+    let mut checked_draft = Vec::new();
+    let mut live_diagnostics = Vec::new();
     let mut abbr_blocked = false;
     let mut dirty = true;
     let mut painted = Instant::now();
@@ -219,8 +293,13 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             host.line(&b.bytes, b.cursor);
         }
         let events = host.events();
-        let (completions, disabled) = config::completion_policy();
-        if completions != cfg.completions || disabled != cfg.disabled_completion_providers {
+        let (completions, auto_insert, disabled) = config::completion_policy();
+        let revision = config::completion_rules_revision();
+        if completions != cfg.completions
+            || auto_insert != cfg.completion_auto_insert
+            || disabled != cfg.disabled_completion_providers
+            || revision != rules_revision
+        {
             // A reload can run inside a host trap while this editor is active.
             // Retire old discovery before polling it or displaying its results.
             if pending.as_ref().is_some_and(|p| p.3 != "git") {
@@ -238,6 +317,11 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             auto_requested.clear();
             cfg.disabled_completion_providers = disabled;
             cfg.completions = completions;
+            cfg.completion_auto_insert = auto_insert;
+            if revision != rules_revision {
+                cfg.completion_rules = config::current().completion_rules;
+                rules_revision = revision;
+            }
             dirty = true;
         }
         if events & 12 != 0 {
@@ -245,6 +329,13 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             return ReadResult::Cancel;
         }
         if events & 1 != 0 {
+            // Traps may change Zsh's names, PATH or working directory.
+            checked_draft.clear();
+            live_diagnostics.clear();
+            if pending.as_ref().is_some_and(|p| p.3 == "highlight") {
+                worker.cancel();
+                pending = None;
+            }
             tty.write(b"\r\n");
             render.forget();
             dirty = true
@@ -263,6 +354,20 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             if purpose == "git" {
                 git = response.text;
                 dirty = true
+            } else if purpose == "highlight" {
+                if bytes == b.bytes
+                    && response.outcome == crate::protocol::Outcome::Success
+                    && response.error.is_none()
+                    && let Ok(ranges) =
+                        serde_json::from_str::<Vec<std::ops::Range<usize>>>(&response.text)
+                    && ranges.len() <= 33
+                    && ranges
+                        .iter()
+                        .all(|r| r.start < r.end && r.end <= bytes.len())
+                {
+                    live_diagnostics = ranges;
+                    dirty = true;
+                }
             } else if bytes == b.bytes && cursor == b.cursor {
                 if purpose == "complete" {
                     notice = response
@@ -278,7 +383,27 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                     menu = response.candidates;
                     filter.clear();
                     selected = 0;
-                    dirty = true
+                    dirty = true;
+                    if completion_tab
+                        && cfg.completion_auto_insert
+                        && notice.is_empty()
+                        && response.outcome == crate::protocol::Outcome::Success
+                        && !tty.input_waiting()
+                    {
+                        let inserted = match menu.as_mut_slice() {
+                            [candidate] if candidate.end == b.cursor => {
+                                insert_completion(&mut b, candidate);
+                                menu.clear();
+                                true
+                            }
+                            [_, _, ..] => extend_completion_prefix(&mut b, &mut menu),
+                            _ => false,
+                        };
+                        if inserted {
+                            edit_time = Instant::now();
+                            continue;
+                        }
+                    }
                 } else if let Some(candidate) = response.candidates.first() {
                     let mut full = b.bytes.clone();
                     full.splice(candidate.start..candidate.end, candidate.insert.clone());
@@ -333,16 +458,55 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         {
             auto_requested = b.bytes.clone();
             id += 1;
-            if worker
-                .request(&request(
-                    id,
-                    "complete",
-                    &b,
-                    &cfg.disabled_completion_providers,
-                ))
-                .is_ok()
-            {
+            if worker.request(&request(id, "complete", &b, &cfg)).is_ok() {
                 pending = Some((id, b.bytes.clone(), b.cursor, "suggest"));
+            }
+        }
+        if context == 0
+            && cfg.highlighting
+            && !worker.busy()
+            && menu.is_empty()
+            && search.is_none()
+            && directories.is_none()
+            && edit_time.elapsed() >= Duration::from_millis(180)
+            && b.bytes.len() <= syntax::LIVE_CHECK_MAX_DRAFT
+            && checked_draft != b.bytes
+            && !tty.input_waiting()
+        {
+            checked_draft.clone_from(&b.bytes);
+            live_diagnostics.clear();
+            let path = syntax::literal_command(&b.bytes)
+                .filter(|range| !host.command_may_resolve(&b.bytes[range.clone()]))
+                .and_then(|_| command_path(host));
+            let redirections = !syntax::literal_redirections(&b.bytes, |token| {
+                host.word_may_expand(&token.value, token.command)
+            })
+            .is_empty();
+            let kind = match (path.is_some(), redirections) {
+                (true, true) => Some("highlight-check"),
+                (true, false) => Some("command-check"),
+                (false, true) => Some("redirection-check"),
+                (false, false) => None,
+            };
+            if let Some(kind) = kind {
+                id += 1;
+                let check = Request {
+                    version: crate::protocol::VERSION,
+                    id,
+                    kind: kind.into(),
+                    cwd: host.value(0, 0),
+                    line: b.bytes.clone(),
+                    cursor: b.cursor,
+                    commands: vec![],
+                    variables: vec![],
+                    path: path.unwrap_or_default(),
+                    home: vec![],
+                    disabled_completion_providers: vec![],
+                    completion_rules: vec![],
+                };
+                if worker.request(&check).is_ok() {
+                    pending = Some((id, check.line, b.cursor, "highlight"));
+                }
             }
         }
         if let Some(picker) = search.as_mut()
@@ -357,14 +521,15 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         {
             picker.refresh();
         }
+        let query = filter.to_lowercase();
         let choices: Vec<usize> = menu
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                filter.is_empty()
+                query.is_empty()
                     || format!("{} {}", c.label, c.description)
                         .to_lowercase()
-                        .contains(&filter.to_lowercase())
+                        .contains(&query)
             })
             .map(|(i, _)| i)
             .collect();
@@ -378,18 +543,31 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             rows = picker.rows(&history);
         } else if !menu.is_empty() {
             rows.push(format!(
-                "{}: {}",
+                "{}: {}{}",
                 if action_menu { "actions" } else { "complete" },
+                if !action_menu && completion_search {
+                    "/"
+                } else {
+                    ""
+                },
                 visible(filter.as_bytes())
             ));
             if !notice.is_empty() {
                 rows.push(visible(notice.as_bytes()));
             }
+            let start = if action_menu {
+                selected.saturating_sub(3)
+            } else {
+                selected / COMPLETION_PAGE_SIZE * COMPLETION_PAGE_SIZE
+            };
+            if choices.is_empty() && !action_menu {
+                rows.push("No matching completions".into());
+            }
             for (position, &i) in choices
                 .iter()
                 .enumerate()
-                .skip(selected.saturating_sub(3))
-                .take(6)
+                .skip(start)
+                .take(COMPLETION_PAGE_SIZE)
             {
                 let c = &menu[i];
                 rows.push(format!(
@@ -429,6 +607,12 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                         suggestion: ghost,
                         menu: &rows,
                         highlight: cfg.highlighting,
+                        highlight_incomplete: context == 0,
+                        live_diagnostics: if checked_draft == b.bytes {
+                            &live_diagnostics
+                        } else {
+                            &[]
+                        },
                         light: cfg.theme == "light",
                         diagnostic: inspection
                             .as_ref()
@@ -565,8 +749,29 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                     }
                     continue;
                 }
+                Key::PageUp | Key::PageDown if !action_menu => {
+                    selected = if key == Key::PageUp {
+                        selected.saturating_sub(COMPLETION_PAGE_SIZE)
+                    } else {
+                        (selected + COMPLETION_PAGE_SIZE).min(choices.len().saturating_sub(1))
+                    };
+                    continue;
+                }
+                Key::Ctrl(19) if !action_menu => {
+                    completion_search = !completion_search;
+                    if !completion_search {
+                        filter.clear();
+                        selected = 0;
+                    }
+                    continue;
+                }
                 Key::Text(text) => {
                     filter.push_str(&String::from_utf8_lossy(&text));
+                    selected = 0;
+                    continue;
+                }
+                Key::Paste(text) if !action_menu && completion_search => {
+                    filter.push_str(&String::from_utf8_lossy(&normalize_paste(&text)));
                     selected = 0;
                     continue;
                 }
@@ -585,11 +790,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                         notice.clear();
                         action_menu = false;
                     } else {
-                        let mut insertion = c.insert.clone();
-                        if c.end == b.bytes.len() && c.kind != "directory" && c.kind != "variable" {
-                            insertion.push(b' ');
-                        }
-                        b.replace(c.start..c.end, &insertion);
+                        insert_completion(&mut b, c);
                         menu.clear();
                         notice.clear();
                         continue;
@@ -609,10 +810,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                     let range = (context == 0)
                         .then(|| {
                             crate::completion_context::literal_argument_range(&request(
-                                0,
-                                "complete",
-                                &b,
-                                &cfg.disabled_completion_providers,
+                                0, "complete", &b, &cfg,
                             ))
                         })
                         .flatten();
@@ -707,6 +905,12 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                             suggestion: &[],
                             menu: &[],
                             highlight: cfg.highlighting,
+                            highlight_incomplete: context == 0,
+                            live_diagnostics: if checked_draft == b.bytes {
+                                &live_diagnostics
+                            } else {
+                                &[]
+                            },
                             light: cfg.theme == "light",
                             diagnostic: None,
                         },
@@ -868,9 +1072,11 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             Key::Tab | Key::BackTab | Key::CompleteRefresh if cfg.completions => {
                 id += 1;
                 pending = None;
+                completion_search = key == Key::BackTab;
+                completion_tab = key == Key::Tab;
                 if worker
                     .request_with_refresh(
-                        &request(id, "complete", &b, &cfg.disabled_completion_providers),
+                        &request(id, "complete", &b, &cfg),
                         key == Key::CompleteRefresh,
                     )
                     .is_ok()

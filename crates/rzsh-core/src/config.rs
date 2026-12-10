@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    path::PathBuf,
+};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -8,6 +12,9 @@ pub struct Config {
     pub suggestions: bool,
     pub highlighting: bool,
     pub completions: bool,
+    pub completion_auto_insert: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub completion_rules: Vec<crate::completion_rules::CompletionRule>,
     pub disabled_completion_providers: Vec<crate::providers::Provider>,
     pub history_match: String,
     pub history_directory: bool,
@@ -33,6 +40,8 @@ impl Default for Config {
             suggestions: true,
             highlighting: true,
             completions: true,
+            completion_auto_insert: false,
+            completion_rules: vec![],
             disabled_completion_providers: vec![],
             history_match: "substring".into(),
             history_directory: false,
@@ -45,6 +54,7 @@ impl Default for Config {
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
         crate::providers::Provider::validate_disabled(&self.disabled_completion_providers)?;
+        crate::completion_rules::validate(&self.completion_rules)?;
         if !["substring", "fuzzy"].contains(&self.history_match.as_str()) {
             return Err("history_match must be substring or fuzzy".into());
         }
@@ -104,6 +114,7 @@ pub fn config_dir() -> PathBuf {
         })
 }
 thread_local! {static CURRENT:RefCell<Option<Config>>=const{RefCell::new(None)};}
+thread_local! {static COMPLETION_RULES_REVISION: Cell<u64> = const { Cell::new(0) };}
 thread_local! {static SESSION:RefCell<BTreeMap<String, Option<Abbreviation>>>=const{RefCell::new(BTreeMap::new())};}
 
 #[derive(Default, Serialize, Deserialize)]
@@ -190,17 +201,29 @@ pub fn current() -> Config {
         s.as_ref().unwrap().clone()
     })
 }
-pub fn completion_policy() -> (bool, Vec<crate::providers::Provider>) {
+pub fn completion_policy() -> (bool, bool, Vec<crate::providers::Provider>) {
     CURRENT
         .with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .map(|c| (c.completions, c.disabled_completion_providers.clone()))
+            slot.borrow().as_ref().map(|c| {
+                (
+                    c.completions,
+                    c.completion_auto_insert,
+                    c.disabled_completion_providers.clone(),
+                )
+            })
         })
         .unwrap_or_else(|| {
             let c = current();
-            (c.completions, c.disabled_completion_providers)
+            (
+                c.completions,
+                c.completion_auto_insert,
+                c.disabled_completion_providers,
+            )
         })
+}
+
+pub fn completion_rules_revision() -> u64 {
+    COMPLETION_RULES_REVISION.with(Cell::get)
 }
 
 fn provider_help(c: &Config) -> String {
@@ -230,6 +253,7 @@ fn provider_help(c: &Config) -> String {
             .into(),
     );
     lines.push("Git prompt discovery is separate from completion controls.".into());
+    lines.push("Use [[completion_rules]] in config.toml for custom literal candidates.".into());
     lines.join("\n")
 }
 
@@ -239,10 +263,16 @@ pub fn command(kind: i32, args: &[String]) -> Result<String, String> {
             "reload" => {
                 let c = Config::load()?;
                 let old = current();
+                let rules_changed = c.completion_rules != old.completion_rules;
                 if c.completions != old.completions
                     || c.disabled_completion_providers != old.disabled_completion_providers
+                    || rules_changed
                 {
                     crate::cache::clear();
+                }
+                if rules_changed {
+                    COMPLETION_RULES_REVISION
+                        .with(|revision| revision.set(revision.get().wrapping_add(1)));
                 }
                 CURRENT.with(|s| *s.borrow_mut() = Some(c));
                 Ok("Configuration reloaded.".into())

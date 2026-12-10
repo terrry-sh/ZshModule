@@ -33,6 +33,22 @@ visible behavior, configuration/help, and a real-shell integration scenario.
 The sections below retain the milestone intent; the feature guide records the
 implemented command names and configuration fields.
 
+### Fish-inspired highlighting and completion parity
+
+Use [Fish's interactive behavior](https://fishshell.com/docs/current/interactive.html)
+as the reference while keeping Zsh parsing and quoting. The first slice adds
+live feedback for unfinished simple quotes and a completion pager with paging
+and explicit search. Opt-in Tab insertion adds sole-match insertion and safe
+shared-prefix extension. Idle highlighting for clearly missing initial literal
+commands uses Zsh's name tables and a bounded filesystem check.
+The same worker flags clearly invalid literal input and output redirections.
+Declarative user-defined argument completions and a static Docker family are
+available through the same completion pager.
+
+| Next slice | Acceptance criteria |
+|---|---|
+| Completion coverage | Broaden command families and contextual values while keeping discovery behavior explicit. Verify replacements by checking the arguments Zsh actually receives. |
+
 Development validation on 2026-09-14: optimized build, formatting, Clippy and the
 full existing Rust test suite pass. The full integration run contains 71 cases:
 70 pass and one APFS raw-filename case is skipped. F1 has seven contextual

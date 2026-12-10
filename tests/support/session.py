@@ -52,6 +52,8 @@ class Session:
         'Home': b'\x01', 'End': b'\x05', 'Backspace': b'\x7f',
         'Tab': b'\t', 'Escape': b'\x1b', 'Ctrl-C': b'\x03',
         'Ctrl-D': b'\x04', 'Ctrl-G': b'\x07', 'Undo': b'\x1f',
+        'Shift-Tab': b'\x1b[Z', 'Ctrl-S': b'\x13',
+        'PageUp': b'\x1b[5~', 'PageDown': b'\x1b[6~',
     }
 
     def __init__(self, name, *, columns=80, rows=24, config='suggestions=false\n',

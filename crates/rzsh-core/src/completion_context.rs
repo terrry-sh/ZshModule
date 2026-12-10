@@ -845,6 +845,7 @@ mod schema_tests {
             variables: vec![],
             path: vec![],
             disabled_completion_providers: vec![],
+            completion_rules: vec![],
         }
     }
 
@@ -1014,6 +1015,7 @@ mod schema_tests {
                 variables: vec![],
                 path: vec![],
                 disabled_completion_providers: vec![],
+                completion_rules: vec![],
             };
             assert_eq!(context(&r).ssh_config, expected, "{source}");
         }

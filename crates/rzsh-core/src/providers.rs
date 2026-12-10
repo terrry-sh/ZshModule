@@ -9,10 +9,18 @@ pub enum Provider {
     Rustup,
     Brew,
     Ssh,
+    Docker,
 }
 
 impl Provider {
-    pub const ALL: [Self; 5] = [Self::Git, Self::Cargo, Self::Rustup, Self::Brew, Self::Ssh];
+    pub const ALL: [Self; 6] = [
+        Self::Git,
+        Self::Cargo,
+        Self::Rustup,
+        Self::Brew,
+        Self::Ssh,
+        Self::Docker,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -21,6 +29,7 @@ impl Provider {
             Self::Rustup => "rustup",
             Self::Brew => "brew",
             Self::Ssh => "ssh",
+            Self::Docker => "docker",
         }
     }
 

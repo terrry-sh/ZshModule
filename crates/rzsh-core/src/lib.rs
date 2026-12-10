@@ -3,6 +3,7 @@ pub mod buffer;
 mod cache;
 pub mod completion;
 mod completion_context;
+mod completion_rules;
 pub mod config;
 pub mod diagnostics;
 pub mod editor;

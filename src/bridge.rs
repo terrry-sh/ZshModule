@@ -13,6 +13,8 @@ unsafe extern "C" {
     fn rzsh_host_history() -> u64;
     fn rzsh_host_diagnostic(start: *mut usize, end: *mut usize, out: *mut u8, cap: usize) -> usize;
     fn rzsh_host_value(key: c_int, index: c_int, out: *mut u8, cap: usize) -> usize;
+    fn rzsh_host_command_may_resolve(bytes: *const u8, len: usize) -> c_int;
+    fn rzsh_host_word_may_expand(bytes: *const u8, len: usize, command: c_int) -> c_int;
 }
 struct Zsh;
 #[unsafe(no_mangle)]
@@ -34,6 +36,12 @@ pub unsafe extern "C" fn rzsh_report_probe(
     .unwrap_or(1)
 }
 impl Host for Zsh {
+    fn word_may_expand(&self, word: &[u8], command: bool) -> bool {
+        unsafe { rzsh_host_word_may_expand(word.as_ptr(), word.len(), c_int::from(command)) != 0 }
+    }
+    fn command_may_resolve(&self, name: &[u8]) -> bool {
+        unsafe { rzsh_host_command_may_resolve(name.as_ptr(), name.len()) != 0 }
+    }
     fn inspect(&self, bytes: &[u8]) -> rzsh_core::diagnostics::Inspection {
         let status = self.probe(bytes);
         let (mut start, mut end) = (0, 0);

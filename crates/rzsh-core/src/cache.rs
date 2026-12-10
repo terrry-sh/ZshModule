@@ -136,6 +136,7 @@ mod tests {
             path: vec![],
             home: vec![],
             disabled_completion_providers: vec![],
+            completion_rules: vec![],
         };
         let enabled = key(&r);
         r.disabled_completion_providers = vec![Provider::Git];

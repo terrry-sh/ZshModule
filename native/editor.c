@@ -92,6 +92,19 @@ rzsh_host_value(int key, int index, unsigned char *out, size_t cap)
         }
         he = history_cursor;
         if (he) s = he->node.nam;
+    } else if (key == 7 || (key == 8 && isset(AUTOCD))) {
+        /* Use Zsh's arrays, even when PATH and CDPATH are not exported. */
+        char **entry = key == 7 ? path : cdpath;
+        if (key == 8 && index-- == 0)
+            s = ".";
+        else {
+            while (entry && *entry && index > 0) {
+                entry++;
+                index--;
+            }
+            if (entry && *entry)
+                s = **entry ? *entry : ".";
+        }
     } else if (key == 3) s = getsparam("RZSH_DURATION");
     else if (key == 4) s = context_prompt;
     else if (key == 5 || key == 6) {
@@ -113,6 +126,37 @@ rzsh_host_value(int key, int index, unsigned char *out, size_t cap)
     if (out && cap >= (size_t)len) memcpy(out, copy, len);
     zsfree(copy);
     return (size_t)len;
+}
+
+/**/
+mod_export int
+rzsh_host_command_may_resolve(const unsigned char *bytes, size_t len)
+{
+    char *name = metafy((char *)bytes, (int)len, META_DUP);
+    int possible = (isset(AUTOCD) && isset(CDABLEVARS)) ||
+        isset(CORRECT) || isset(CORRECTALL) ||
+        builtintab->getnode(builtintab, name) ||
+        shfunctab->getnode(shfunctab, name) ||
+        aliastab->getnode(aliastab, name) ||
+        reswdtab->getnode(reswdtab, name) ||
+        cmdnamtab->getnode2(cmdnamtab, name) ||
+        shfunctab->getnode(shfunctab, "command_not_found_handler");
+    zsfree(name);
+    return possible;
+}
+
+/**/
+mod_export int
+rzsh_host_word_may_expand(const unsigned char *bytes, size_t len, int command)
+{
+    char *name = metafy((char *)bytes, (int)len, META_DUP);
+    char *suffix = command ? strrchr(name, '.') : NULL;
+    HashNode alias = isset(ALIASESOPT) ? aliastab->getnode(aliastab, name) : NULL;
+    int ambiguous = (alias && (command || (alias->flags & ALIAS_GLOBAL))) ||
+        (command && reswdtab->getnode(reswdtab, name)) ||
+        (suffix && isset(ALIASESOPT) && sufaliastab->getnode(sufaliastab, suffix + 1));
+    zsfree(name);
+    return ambiguous;
 }
 
 /* 0 complete, 1 incomplete, 2 invalid. No evaluation is performed. */

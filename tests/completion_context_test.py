@@ -139,3 +139,142 @@ class ContextualCompletion(unittest.TestCase):
             self.assertEqual(result.status, 0)
             self.assertEqual((shell.root / 'config/rzsh/args').read_text().splitlines(),
                              ['test', '-p', 'alpha', '--features=serde', '--release'])
+
+    def test_user_rules_insert_one_literal_argument_and_reload_last_good(self):
+        config = '''
+suggestions = false
+[[completion_rules]]
+command = "deployctl"
+after = ["deploy", "--target"]
+value = "staging 'blue' $(print SUBSTITUTION)"
+description = "Configured target"
+'''
+        init = r'''deployctl() { printf '%s\0' "$@" > "$RZSH_CONFIG_DIR/user-argv"; }
+alias -g SIMPLE=EXPANDED
+'''
+        with Session(self.id(), config=config, init=init) as shell:
+            config_dir = shell.root / 'config/rzsh'
+            argv = config_dir / 'user-argv'
+            draft = 'deployctl deploy --target sta'
+            shell.type(draft + ' --keep')
+            shell.send(b'\x1b[D' * len(' --keep'))
+            shell.expect_input(draft + ' --keep', cursor_column=2 + len(draft))
+            shell.press('Tab')
+            shell.expect_screen(lambda s: any('Configured target' in row for row in s.display),
+                                'user-defined completion candidate')
+            shell.press('Enter')
+            shell.expect_screen(lambda s: all('complete:' not in row for row in s.display),
+                                'candidate inserted into command line')
+            self.assertFalse(argv.exists())
+            self.assertEqual(shell.submit().status, 0)
+            self.assertEqual(argv.read_bytes(),
+                             b"deploy\0--target\0staging 'blue' $(print SUBSTITUTION)\0--keep\0")
+
+            (config_dir / 'config.toml').write_text(config.replace(
+                "staging 'blue' $(print SUBSTITUTION)", 'SIMPLE'))
+            self.assertEqual(shell.capture('rzsh-config reload').status, 0)
+            (config_dir / 'config.toml').write_text(config.replace('deployctl', 'invalid command'))
+            self.assertNotEqual(shell.capture('rzsh-config reload').status, 0)
+            shell.type('deployctl status --target SI')
+            shell.press('Tab')
+            shell.expect_screen(lambda s: any('No completions' in row for row in s.display),
+                                'completion rule not applied outside its exact scope')
+            shell.press('Ctrl-C')
+            shell.expect_input('')
+            shell.type('deployctl deploy --target SI')
+            shell.press('Tab')
+            shell.expect_screen(lambda s: any('SIMPLE' in row and 'Configured target' in row
+                                             for row in s.display), 'last good rule retained')
+            shell.press('Enter')
+            shell.expect_input("deployctl deploy --target 'SIMPLE' ")
+            self.assertEqual(shell.submit().status, 0)
+            self.assertEqual(argv.read_bytes(), b'deploy\0--target\0SIMPLE\0')
+
+    def test_docker_static_completion_stages_exact_arguments_without_running_docker(self):
+        worker_call = self.root / 'docker-worker-call'
+        self.fake('docker', 'touch ' + shlex.quote(str(worker_call)))
+        init = r'''docker() { printf '%s\0' "$@" > "$RZSH_CONFIG_DIR/docker-argv"; }'''
+        with Session(self.id(), init=init, env_override={'PATH': self.env['PATH']}) as shell:
+            draft = 'docker compose up --de'
+            shell.type(draft)
+            shell.press('Tab')
+            shell.expect_screen(lambda s: any('Run services in the background' in row
+                                             for row in s.display), 'static Docker flag')
+            argv = shell.root / 'config/rzsh/docker-argv'
+            self.assertFalse(argv.exists())
+            shell.press('Enter')
+            shell.expect_input('docker compose up --detach ')
+            self.assertFalse(argv.exists())
+            self.assertEqual(shell.submit().status, 0)
+            self.assertEqual(argv.read_bytes(), b'compose\0up\0--detach\0')
+
+        self.assertEqual(self.names(b'docker container in'), ['inspect'])
+        self.assertEqual(self.names(b'docker compose up --de'), ['--detach'])
+        self.assertEqual(request(self.root, b'docker compose up --de', env=self.env,
+                                 disabled_providers=['docker'])['candidates'], [])
+        self.assertFalse(worker_call.exists())
+
+    def test_docker_inspect_completes_container_name_and_preserves_exact_arguments(self):
+        query_argv = self.root / 'docker-query'
+        inspect_argv = self.root / 'docker-inspect'
+        self.fake('docker', f'''
+case "$1 $2" in
+    "container ls")
+        printf '%s\\0' "$@" > {shlex.quote(str(query_argv))}
+        printf '%s\\n' '"api-prod"' '"web,web-old"' '"--unexpected"'
+        ;;
+    "container inspect")
+        printf '%s\\0' "$@" > {shlex.quote(str(inspect_argv))}
+        ;;
+    *) exit 99 ;;
+esac''')
+        with Session(self.id(), env_override={'PATH': self.env['PATH']}) as shell:
+            draft = 'docker container inspect --size apiOLD sidecar'
+            prefix = 'docker container inspect --size api'
+            shell.type(draft)
+            shell.send(b'\x1b[D' * (len(draft) - len(prefix)))
+            shell.expect_input(draft, cursor_column=2 + len(prefix))
+            shell.press('Tab')
+            shell.expect_screen(lambda s: any('api-prod' in row and 'Docker container' in row
+                                             for row in s.display), 'discovered Docker container')
+            self.assertEqual(query_argv.read_bytes(),
+                             b'container\0ls\0--all\0--format\0{{json .Names}}\0')
+            self.assertFalse(inspect_argv.exists())
+            shell.press('Enter')
+            completed = 'docker container inspect --size api-prod'
+            shell.expect_input(completed + ' sidecar', cursor_column=2 + len(completed))
+            self.assertFalse(inspect_argv.exists())
+            self.assertEqual(shell.submit().status, 0)
+            self.assertEqual(inspect_argv.read_bytes(),
+                             b'container\0inspect\0--size\0api-prod\0sidecar\0')
+
+        self.assertEqual(self.names(b'docker container inspect --format=table -- api'), ['api-prod'])
+        self.assertEqual(self.names(b'docker container inspect web web'), ['web-old'])
+        self.assertEqual([c['label'] for c in self.candidates(b'docker container inspect ')
+                          if c['description'] == 'Docker container'],
+                         ['api-prod', 'web', 'web-old'])
+        draft = b'docker container inspect web web-old'
+        self.assertEqual([c['label'] for c in self.candidates(draft, draft.index(b' web-old'))],
+                         ['web'])
+        query_argv.unlink()
+        for draft in (b'docker container inspect --format api',
+                      b'docker container inspect --format ',
+                      b'docker container inspect --si',
+                      b'docker --context other container inspect api',
+                      b'docker image inspect api'):
+            with self.subTest(draft=draft):
+                self.assertNotIn('api-prod', self.names(draft))
+                self.assertFalse(query_argv.exists())
+        draft = b'docker container inspect api --context other'
+        self.assertEqual(self.candidates(draft, draft.index(b' --context')), [])
+        self.assertFalse(query_argv.exists())
+        self.assertEqual(request(self.root, b'docker container inspect api', env=self.env,
+                                 disabled_providers=['docker'])['candidates'], [])
+        self.assertFalse(query_argv.exists())
+
+    def test_docker_inspect_bad_discovery_data_keeps_local_candidates(self):
+        self.fake('docker', 'printf \'%s\\n\' \'"api-prod"\' \'invalid JSON\'')
+        (self.root / 'api-local').touch()
+        response = request(self.root, b'docker container inspect api', env=self.env)
+        self.assertEqual(response['outcome'], 'invalid_data')
+        self.assertEqual([c['label'] for c in response['candidates']], ['api-local'])

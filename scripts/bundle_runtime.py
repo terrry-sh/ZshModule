@@ -121,7 +121,7 @@ def doctor(root, manifest, env):
     return dict(bundle_id=manifest['bundle_id'], build=manifest['build'],
                 runtime=manifest['runtime'], checks=checks,
                 providers={name: shutil.which(name, path=env.get('PATH'))
-                           for name in ('git', 'cargo', 'rustup', 'brew', 'ssh')},
+                           for name in ('git', 'cargo', 'rustup', 'brew', 'ssh', 'docker')},
                 config_dir=env['RZSH_CONFIG_DIR'], state_dir=env['RZSH_STATE_DIR'])
 
 
