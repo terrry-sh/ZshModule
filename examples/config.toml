@@ -1,5 +1,6 @@
 # Optional settings. Missing values use the same defaults as this example.
 theme = "dark" # dark or light
+prompt = "classic" # classic, compact, or plain
 ascii = false
 suggestions = true
 highlighting = true

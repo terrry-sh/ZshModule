@@ -1,4 +1,5 @@
 //! Terminal ownership is scoped to one editor request. Zsh retains signals/jobs.
+use crate::config::PromptPreset;
 use std::{
     collections::VecDeque,
     io,
@@ -337,6 +338,8 @@ fn input_display(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 pub struct Frame<'a> {
     pub header: &'a str,
     pub marker: &'a str,
+    pub prompt: PromptPreset,
+    pub prompt_failed: bool,
     pub bytes: &'a [u8],
     pub cursor: usize,
     pub suggestion: &'a [u8],
@@ -411,18 +414,45 @@ impl Frame<'_> {
         } else {
             "\x1b[90m"
         };
+        let mut marker_color = "";
         if !self.header.is_empty() {
-            append(
-                &mut lines,
-                &mut column,
-                width,
-                &clipped(self.header, width, true),
-                "",
+            let header_color = match (self.prompt, self.light) {
+                (PromptPreset::Plain, _) => "",
+                (PromptPreset::Compact, true) => "\x1b[1;38;5;23m",
+                (PromptPreset::Compact, false) => "\x1b[1;38;5;80m",
+                (PromptPreset::Classic, true) => "\x1b[1;38;5;24m",
+                (PromptPreset::Classic, false) => "\x1b[1;38;5;81m",
+            };
+            // Reserve a separator, the marker and some space to start typing.
+            let compact_width = width.saturating_sub(2 + self.marker.width() + 8);
+            let inline = self.prompt == PromptPreset::Compact && compact_width >= 8;
+            // Clip plain text first: styling must not count toward cell width.
+            let header = clipped(
+                self.header,
+                if inline { compact_width } else { width },
+                true,
             );
-            lines.push(String::new());
-            column = 0;
+            lines[0].push_str(header_color);
+            lines[0].push_str(&header);
+            if !header_color.is_empty() {
+                lines[0].push_str("\x1b[0m");
+            }
+            if inline {
+                lines[0].push_str("  ");
+                column = header.width() + 2;
+            } else {
+                lines.push(String::new());
+            }
+            if self.prompt != PromptPreset::Plain {
+                marker_color = match (self.light, self.prompt_failed) {
+                    (true, true) => "\x1b[1;38;5;124m",
+                    (true, false) => "\x1b[1;38;5;22m",
+                    (false, true) => "\x1b[1;38;5;204m",
+                    (false, false) => "\x1b[1;38;5;114m",
+                };
+            }
         }
-        append(&mut lines, &mut column, width, self.marker, "");
+        append(&mut lines, &mut column, width, self.marker, marker_color);
         let bounds = crate::buffer::grapheme_boundaries(self.bytes);
         let tokens = if self.highlight {
             crate::syntax::tokens(self.bytes)
@@ -556,6 +586,8 @@ mod tests {
             diagnostic: None,
             header: "",
             marker: "> ",
+            prompt: Default::default(),
+            prompt_failed: false,
             bytes,
             cursor,
             suggestion: &[],
@@ -606,9 +638,38 @@ mod tests {
         f.menu = &rows;
         let l = f.layout(15);
         assert_eq!(l.lines.len(), 3);
-        assert!(l.lines[0].ends_with("exit 1"));
+        let header = l.lines[0]
+            .strip_prefix("\x1b[1;38;5;81m")
+            .unwrap()
+            .strip_suffix("\x1b[0m")
+            .unwrap();
+        assert!(header.ends_with("exit 1"));
+        assert!(header.width() < 15);
         assert!(l.lines[2].ends_with('…'));
-        assert!(l.lines.iter().all(|s| s.width() < 15));
+        assert!(l.lines[2].width() < 15);
+        assert_eq!(l.caret, (1, 3));
+        assert!(l.lines[1].starts_with("\x1b[1;38;5;114m>\x1b[0m"));
+        assert!(l.lines[1].ends_with("\x1b[0mx"));
+        f.light = true;
+        f.prompt_failed = true;
+        let l = f.layout(15);
+        assert!(l.lines[0].starts_with("\x1b[1;38;5;24m"));
+        assert!(l.lines[1].starts_with("\x1b[1;38;5;124m>\x1b[0m"));
+        assert_eq!(l.caret, (1, 3));
+    }
+    #[test]
+    fn prompt_presets_keep_cursor_cells_and_leave_continuation_markers_alone() {
+        let mut f = frame(b"x", 1);
+        f.header = "~/界";
+        f.prompt = PromptPreset::Compact;
+        assert_eq!(f.layout(40).caret, (0, 9));
+        assert_eq!(f.layout(12).caret, (1, 3));
+        f.prompt = PromptPreset::Plain;
+        assert_eq!(f.layout(40).lines, ["~/界", "> x"]);
+        f.prompt = PromptPreset::Compact;
+        f.header = "";
+        f.marker = "quote> ";
+        assert_eq!(f.layout(40).lines, ["quote> x"]);
     }
     #[test]
     fn control_bytes_cannot_become_terminal_sequences() {

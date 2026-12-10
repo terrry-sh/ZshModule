@@ -126,11 +126,12 @@ def doctor(root, manifest, env):
 
 
 HELP = """rzsh local development bundle (not an installed or published release)
-  rzsh                    Isolated interactive Rust editor
-  rzsh --stock [args]      Bundled Zsh with stock ZLE and -f
-  rzsh doctor [--json]     Verify complete bundle and runtime compatibility
-  rzsh init               Explicitly create example config; never overwrite
-  rzsh [Zsh arguments]    Noninteractive/other Zsh modes
+  rzsh                          Isolated interactive Rust editor
+  rzsh --stock [args]           Bundled Zsh with stock ZLE and -f
+  rzsh doctor [--json]          Verify complete bundle and runtime compatibility
+  rzsh init                     Explicitly create example config; never overwrite
+  rzsh configure [--print-path] Open the offline settings form or print its path
+  rzsh [Zsh arguments]          Noninteractive/other Zsh modes
 Requires arm64 macOS and Python >=3.9 on PATH; see manifest.json for minimum OS.
 Providers are optional. Native-terminal/daily-use acceptance remains separate.
 """
@@ -154,6 +155,17 @@ def main():
                 for check in report['checks']:
                     print(('OK' if check['passed'] else 'FAIL') + ' ' + check['name'] + ': ' + check['detail'])
             return 0 if all(check['passed'] for check in report['checks']) else 1
+        if command == 'configure':
+            if args[1:] not in ([], ['--print-path']):
+                print('Usage: rzsh configure [--print-path]', file=sys.stderr)
+                return 2
+            page = root / 'share/configure.html'
+            if not page.is_file():
+                raise ValueError('this bundle does not include the settings form')
+            if args[1:]:
+                print(page)
+                return 0
+            return subprocess.run(['/usr/bin/open', str(page)], env=env).returncode
         if command == 'init':
             destination = Path(env['RZSH_CONFIG_DIR']) / 'config.toml'
             destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

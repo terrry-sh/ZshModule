@@ -182,6 +182,7 @@ def assemble(source, bundle, provenance, env):
     copy_file(source / 'scripts/bundle-launcher', bundle / 'bin/rzsh', 0o755)
     copy_file(source / 'scripts/bundle_runtime.py', bundle / 'libexec/bundle_runtime.py', 0o644)
     copy_file(source / 'examples/config.toml', bundle / 'share/config.toml', 0o644)
+    copy_file(source / 'examples/configure.html', bundle / 'share/configure.html', 0o644)
     (bundle / 'share/zsh/functions').mkdir(parents=True)
     dependencies = notices(source, bundle, env)
     manifest = dict(schema=1, distribution='local-validation-only; not authorized for publication',

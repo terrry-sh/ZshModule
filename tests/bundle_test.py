@@ -103,6 +103,19 @@ class Bundle(unittest.TestCase):
         changed['source']['fixture-change'] = True
         self.assertNotEqual(runtime.digest(changed), manifest['bundle_id'])
 
+    def test_configure_prints_the_packaged_page_without_writing_settings(self):
+        if ARCHIVE is not None:
+            paths = {entry['path'] for entry in runtime.verify(self.bundle)['source']['files']}
+            if 'examples/configure.html' not in paths:
+                self.skipTest('Archive source predates rzsh configure')
+        page = self.bundle / 'share/configure.html'
+        result = self.cli('configure', '--print-path')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, os.fsencode(page) + b'\n')
+        self.assertIn('Generated TOML', page.read_text(encoding='utf-8'))
+        self.assertFalse((self.home / '.config').exists())
+        self.assertFalse((self.home / '.local').exists())
+
     def test_moved_stock_noninteractive_and_doctor_use_only_bundle_components(self):
         script = '[[ ! -o restricted ]] || exit 91; print -r -- "$MODULE_PATH"; print -r -- "$FPATH"; print -r -- "$RZSH_WORKER"; print RESULT:$((6*7)); zmodload'
         result = self.cli('-c', script)

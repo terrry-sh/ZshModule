@@ -56,6 +56,18 @@ class Lifecycle(unittest.TestCase):
         config.write_text('unsupported=true\n')
         self.assertEqual(self.run_cli('doctor').returncode, 1)
 
+    def test_configure_prints_the_local_page_without_writing_settings(self):
+        result = self.run_cli('configure', '--print-path')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = ROOT / 'examples/configure.html'
+        self.assertEqual(result.stdout, os.fsencode(page) + b'\n')
+        self.assertTrue(page.is_file())
+        result = self.run_cli('configure', '--unknown')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b'Usage: rzsh configure', result.stderr)
+        self.assertFalse((self.root/'config').exists())
+        self.assertFalse((self.root/'state').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

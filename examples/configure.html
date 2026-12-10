@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rzsh settings</title>
+  <style>
+    :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+    body { max-width: 46rem; margin: clamp(1rem, 5vw, 3rem) auto; padding: 0 1rem; }
+    h1 { margin: 0; }
+    p { margin: 0.5rem 0 1rem; }
+    .settings { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
+    fieldset { min-width: 0; margin: 0; padding: 0.75rem 1rem; border: 1px solid GrayText; border-radius: 0.5rem; }
+    legend { padding: 0 0.25rem; font-weight: 650; }
+    label { display: block; margin-bottom: 0.45rem; }
+    select, button { font: inherit; }
+    select { display: block; width: 100%; margin-bottom: 0.75rem; padding: 0.35rem; }
+    input[type="checkbox"] { margin-inline-start: 0; }
+    .prompt-preview { grid-column: 1 / -1; }
+    .preview, textarea { font: 0.95rem/1.5 ui-monospace, Menlo, monospace; }
+    .preview { container-type: inline-size; padding: 0.9rem 1rem; border-radius: 0.5rem; }
+    .preview-line { display: grid; grid-template-columns: minmax(0, 1fr); }
+    .header { display: flex; gap: 2ch; min-width: 0; overflow: hidden; white-space: pre; }
+    .path, .input { min-width: 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+    .details { flex: none; }
+    @container (min-width: 20ch) {
+      .compact .preview-line { grid-template-columns: minmax(0, max-content) max-content; gap: 2ch; }
+    }
+    .output { margin-top: 1.5rem; }
+    .output label { font-weight: 650; }
+    textarea { box-sizing: border-box; width: 100%; padding: 0.75rem; border-radius: 0.5rem; resize: vertical; }
+    button { padding: 0.35rem 0.75rem; }
+    #copy-status { display: inline-block; margin-inline-start: 0.5rem; }
+    .dark { background: #18212b; color: #e7edf4; }
+    .light { background: #f4f6f8; color: #18212b; }
+    .dark .header { color: #5fd7ff; }
+    .light .header { color: #005f87; }
+    .dark.compact .header { color: #5fd7d7; }
+    .light.compact .header { color: #005f5f; }
+    .dark .marker { color: #87d787; }
+    .light .marker { color: #005f00; }
+    .dark .failed { color: #ff5f87; }
+    .light .failed { color: #af0000; }
+    .plain .header, .plain .marker { color: inherit; font-weight: normal; }
+    .header, .marker { font-weight: bold; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>rzsh settings</h1>
+    <p>Preview a prompt and generate TOML. The form starts with rzsh defaults and runs offline.</p>
+    <form id="settings" class="settings">
+      <fieldset>
+        <legend>Appearance</legend>
+        <label>Prompt
+          <select name="prompt">
+            <option value="classic">Classic · two rows</option>
+            <option value="compact">Compact · inline</option>
+            <option value="plain">Plain · no prompt color</option>
+          </select>
+        </label>
+        <label>Terminal theme
+          <select name="theme">
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+          </select>
+        </label>
+        <label><input type="checkbox" name="ascii"> Use an ASCII prompt marker</label>
+      </fieldset>
+      <fieldset>
+        <legend>Editing</legend>
+        <label><input type="checkbox" name="suggestions" checked> History suggestions</label>
+        <label><input type="checkbox" name="highlighting" checked> Syntax highlighting</label>
+        <label><input type="checkbox" name="completions" checked> Completions</label>
+      </fieldset>
+      <fieldset class="prompt-preview">
+        <legend>Prompt preview</legend>
+        <label><input type="checkbox" id="failed"> Preview a failed command</label>
+        <div id="preview" class="preview">
+          <div class="preview-line">
+            <span class="header"><span class="path">~/projects/demo</span><span id="details" class="details"></span></span>
+            <span class="input"><span id="marker" class="marker"></span>git status</span>
+          </div>
+        </div>
+      </fieldset>
+    </form>
+    <section class="output" aria-label="TOML output">
+      <label for="toml">Generated TOML</label>
+      <p id="toml-help">Copy the settings you want into <code>config.toml</code>. Replace existing
+        keys or add missing keys before the first <code>[table]</code>, then run <code>rzsh-config reload</code>.</p>
+      <textarea id="toml" rows="6" readonly spellcheck="false" aria-describedby="toml-help"></textarea>
+      <button type="button" id="copy">Copy TOML</button>
+      <span id="copy-status" role="status"></span>
+    </section>
+    <noscript>Enable JavaScript in this page to preview settings and generate TOML.</noscript>
+  </main>
+  <script>
+    const settings = document.querySelector('#settings');
+    const failed = document.querySelector('#failed');
+    const preview = document.querySelector('#preview');
+    const details = document.querySelector('#details');
+    const marker = document.querySelector('#marker');
+    const toml = document.querySelector('#toml');
+    const copyStatus = document.querySelector('#copy-status');
+
+    function update() {
+      const values = {};
+      for (const control of settings.elements) {
+        if (control.name) {
+          values[control.name] = control.type === 'checkbox' ? control.checked : control.value;
+        }
+      }
+      details.textContent = failed.checked ? 'main  exit 1' : 'main';
+      marker.classList.toggle('failed', failed.checked);
+      marker.textContent = values.ascii ? '> ' : '❯ ';
+      preview.className = `preview ${values.theme} ${values.prompt}`;
+      toml.value = Object.entries(values).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join('\n') + '\n';
+      copyStatus.textContent = '';
+    }
+
+    settings.addEventListener('input', update);
+    document.querySelector('#copy').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(toml.value);
+        copyStatus.textContent = 'TOML copied.';
+      } catch {
+        toml.focus();
+        toml.select();
+        copyStatus.textContent = 'TOML selected. Use your keyboard to copy it.';
+      }
+    });
+    update();
+  </script>
+</body>
+</html>

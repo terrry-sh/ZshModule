@@ -602,6 +602,8 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                     &Frame {
                         header: &header,
                         marker: &marker,
+                        prompt: cfg.prompt,
+                        prompt_failed: status != 0,
                         bytes: &b.bytes,
                         cursor: b.cursor,
                         suggestion: ghost,
@@ -900,6 +902,8 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                         &Frame {
                             header: &header,
                             marker: &marker,
+                            prompt: cfg.prompt,
+                            prompt_failed: status != 0,
                             bytes: &b.bytes,
                             cursor: b.cursor,
                             suggestion: &[],

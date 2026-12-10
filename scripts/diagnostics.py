@@ -14,11 +14,12 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 def help_text():
     return """rzsh — Zsh 5.9 with a Rust editor (development build)
 
-  rzsh                    Start an isolated interactive shell
-  rzsh --stock            Start the bundled shell with stock ZLE and -f
-  rzsh doctor [--json]     Check this bundle, configuration and providers
-  rzsh init               Create example config.toml without overwriting files
-  rzsh [Zsh arguments]    Pass other arguments to the bundled Zsh
+  rzsh                          Start an isolated interactive shell
+  rzsh --stock                  Start the bundled shell with stock ZLE and -f
+  rzsh doctor [--json]          Check this bundle, configuration and providers
+  rzsh init                     Create example config.toml without overwriting files
+  rzsh configure [--print-path] Open the offline settings form or print its path
+  rzsh [Zsh arguments]          Pass other arguments to the bundled Zsh
 
 Inside the shell: rzsh-config help, rzsh-config reload, abbr list.
 Settings: $RZSH_CONFIG_DIR/config.toml; shell setup: $RZSH_CONFIG_DIR/init.zsh.
@@ -62,6 +63,23 @@ def main():
     if command in ('help', '--help'):
         print(help_text(), end='')
         return 0
+    if command == 'configure':
+        args = sys.argv[2:]
+        if args not in ([], ['--print-path']):
+            print('Usage: rzsh configure [--print-path]', file=sys.stderr)
+            return 2
+        page = ROOT / 'examples/configure.html'
+        if not page.is_file():
+            print(f'rzsh: settings form is missing: {page}', file=sys.stderr)
+            return 1
+        if args:
+            print(page)
+            return 0
+        try:
+            return subprocess.run(['/usr/bin/open', str(page)]).returncode
+        except OSError as error:
+            print(f'rzsh: could not open the settings form: {error}', file=sys.stderr)
+            return 1
     if command == 'init':
         directory = pathlib.Path(os.environ['RZSH_CONFIG_DIR'])
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)

@@ -4,10 +4,21 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
 };
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptPreset {
+    #[default]
+    Classic,
+    Compact,
+    Plain,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub theme: String,
+    pub prompt: PromptPreset,
     pub ascii: bool,
     pub suggestions: bool,
     pub highlighting: bool,
@@ -36,6 +47,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: "dark".into(),
+            prompt: PromptPreset::default(),
             ascii: false,
             suggestions: true,
             highlighting: true,
@@ -363,6 +375,15 @@ mod tests {
     #[test]
     fn config_rejects_unknown_and_bad_marker() {
         assert!(toml::from_str::<Config>("suprise=true").is_err());
+        assert_eq!(
+            toml::from_str::<Config>("").unwrap().prompt,
+            PromptPreset::Classic
+        );
+        assert_eq!(
+            toml::from_str::<Config>("prompt='compact'").unwrap().prompt,
+            PromptPreset::Compact
+        );
+        assert!(toml::from_str::<Config>("prompt='unknown'").is_err());
         let mut c = Config::default();
         c.abbreviations.insert(
             "g".into(),

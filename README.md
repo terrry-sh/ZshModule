@@ -2,7 +2,7 @@
 
 A development shell that keeps Zsh 5.9's parser, execution, history and job
 control, and replaces ZLE with a Rust module. It provides Fish-style editing,
-a two-line prompt, literal abbreviations, suggestions, lexical highlighting and
+prompt presets, literal abbreviations, suggestions, lexical highlighting and
 a searchable completion menu. Apple Silicon macOS is the first validation target.
 
 This is an experimental development bundle. The implementation and remaining
@@ -54,6 +54,15 @@ This creates `$XDG_CONFIG_HOME/rzsh/config.toml` (default
 [example](examples/config.toml) shows themes, feature switches, abbreviations and
 supported binding overrides. `rzsh-config reload` validates changes and keeps
 the last good configuration on failure. `rzsh-config show` prints active settings.
+
+For a browser preview, run `./target/bin/rzsh configure` (or `rzsh configure`
+from a bundle). The offline form starts with the defaults and generates TOML
+for the prompt, theme, ASCII marker, suggestions, highlighting and completions.
+Copy the settings you want into `config.toml`, replacing matching keys or adding
+them before the first table, then run `rzsh-config reload`. `rzsh doctor` shows
+your config directory. Use `rzsh configure --print-path` to locate the page
+without opening a browser. The workflow is inspired by
+[fish_config](https://fishshell.com/docs/current/cmds/fish_config.html).
 
 Optional shell setup goes in `init.zsh` beside `config.toml`. It uses ordinary
 Zsh syntax and can call `abbr`. Zsh history lives in
@@ -119,8 +128,10 @@ discarded. Ordinary programs still receive normal terminal modes and job-control
 keys: Ctrl-Z suspends a running job, and `fg` resumes it.
 
 The prompt shows directory, Git branch/tracked changes, nonzero exit status,
-commands taking at least one second, root and SSH indicators. Themes target
-dark/light terminals; `ascii = true` changes the prompt marker. Wide input wraps;
+commands taking at least one second, root and SSH indicators. Set `prompt` to
+`"classic"` (default, two rows), `"compact"` (inline where space allows), or
+`"plain"` (two rows without prompt color). Classic and Compact use light/dark
+accents and a red marker after failure. `ascii = true` uses `>`. Wide input wraps;
 long prompt headers and menu descriptions are clipped to the terminal width.
 `rzsh-probe --json 'echo )'` exposes parse diagnostics for development tools.
 Highlighting underlines unfinished simple quotes, clearly missing literal
