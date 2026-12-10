@@ -247,13 +247,3 @@ identity, Rust profile and worker protocol. The build archives the pinned
 submodule into `target/zsh/<identity>/` and applies local patches there; it does
 not modify upstream files. Uncommitted changes inside the submodule are ignored.
 Use a matching bundled executable and module, not the system Zsh ABI.
-
-The initial module experiment remains available:
-
-```zsh
-# Inside target/zsh-dev -f from the project root:
-module_path=("$PWD/target/modules" $module_path)
-zmodload rustdemo
-rust-add 20 22                    # 42
-zmodload -u rustdemo
-```

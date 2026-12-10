@@ -17,5 +17,4 @@ if (( $# )); then
     cd tests
     exec "$python" -m unittest -v "$@"
 fi
-"$root/target/zsh-dev" -f tests/module.zsh "$root/target/modules"
 exec "$python" -m unittest discover -s tests -p '*_test.py' -v

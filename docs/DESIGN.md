@@ -55,12 +55,12 @@ returning through C. RAII restores terminal modes during normal returns and
 unwinding. Aborting panics and native memory corruption cannot be contained by
 that mechanism. No Rust worker thread survives into Zsh's fork paths.
 
-On macOS, Rust modules use a two-level namespace with dynamic lookup for host
-symbols. Zsh's older flat-namespace linker mode can leave Rust private symbol
-bindings unresolved. Every build smoke-loads both modules before publishing the
-launcher. Both modules can coexist; the demo retains independent unload tests.
-Native link targets explicitly depend on the Rust archive and a profile stamp,
-so Rust-only edits and debug/release switches both relink the modules.
+On macOS, the Rust editor module uses a two-level namespace with dynamic lookup
+for host symbols. Zsh's older flat-namespace linker mode can leave Rust's
+private symbols unresolved. Every build loads the editor module and checks its
+protocol and parser probe before publishing the launcher. The native link target
+depends on the Rust archive and a profile stamp, so Rust-only edits and
+debug/release switches both relink the editor module.
 
 Signals remain owned by Zsh. While Rust runs, native handlers queue signals;
 the editor explicitly returns to a C safe point to drain the queue and run traps.
@@ -71,8 +71,6 @@ part of the M1 acceptance gate.
 
 Editor selection occurs at startup. The native module refuses hot unloading
 because editor/configuration TLS and callbacks live for the shell process.
-The demonstration arithmetic module has no such persistent state and retains
-its unload/reload tests.
 
 ## Parser contract
 

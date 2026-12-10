@@ -26,13 +26,12 @@ if not (work/'.source-ready').exists():
     for patch in patches:
         with patch.open('rb') as stream: subprocess.run(['patch','-p1'], cwd=work, stdin=stream, check=True)
     (work/'.source-ready').touch()
-for module, directory in [('rustdemo','RustDemo'), ('editor','Rzsh')]:
-    dest = work / 'Src' / directory
-    dest.mkdir(exist_ok=True)
-    for suffix in ['.c','.mdd']:
-        source = ROOT / 'native' / (module+suffix)
-        target = dest / source.name
-        if not target.exists() or target.read_bytes() != source.read_bytes(): shutil.copyfile(source,target)
+dest = work / 'Src' / 'Rzsh'
+dest.mkdir(exist_ok=True)
+for filename in ('editor.c', 'editor.mdd'):
+    source = ROOT / 'native' / filename
+    target = dest / filename
+    if not target.exists() or target.read_bytes() != source.read_bytes(): shutil.copyfile(source,target)
 if not (work/'configure').exists(): subprocess.run(['./Util/preconfig'],cwd=work,check=True)
 prefix = work / '.prefix'
 if not (work/'Makefile').exists():
@@ -50,14 +49,16 @@ variables = ['RUST_LINK_STAMP='+str(link_stamp), 'RUST_MODULE_LDFLAGS='+module_l
 subprocess.run(['make','-j'+os.environ.get('JOBS','4'),'-C','Src',*variables],cwd=work,check=True)
 subprocess.run(['make','-C','Src','install.modules',*variables],cwd=work,check=True)
 (ROOT/'target/modules/rzsh').mkdir(parents=True,exist_ok=True)
-shutil.copyfile(work/'Src/RustDemo/rustdemo.so',ROOT/'target/modules/rustdemo.so')
 shutil.copyfile(work/'Src/Rzsh/editor.so',ROOT/'target/modules/rzsh/editor.so')
 # Refuse to publish a launcher for an archive that cannot actually load.
 subprocess.run([str(work/'Src/zsh'), '-dfc',
-                 'module_path=("$1"); zmodload rustdemo || exit; rust-add 20 22; zmodload -u rustdemo || exit; zmodload rzsh/editor || exit; [[ $(rzsh-config protocol) == 3 ]] || exit 1; rzsh-probe "print ok"',
+                 'module_path=("$1"); zmodload rzsh/editor || exit; '
+                 '[[ $(rzsh-config protocol) == 3 && $(rzsh-probe "print ok") == complete ]]',
                  'build-check', str(ROOT/'target/modules')],check=True)
 worker_version = subprocess.check_output([str(ROOT/'target'/profile/'rzsh-worker'), '--version'], text=True).strip()
 if worker_version != 'rzsh-worker 0.1.0 protocol 3': raise SystemExit('Worker protocol does not match this build')
+# Remove the obsolete artifact left by earlier builds.
+(ROOT/'target/modules/rustdemo.so').unlink(missing_ok=True)
 (ROOT/'target/build-profile').write_text(profile+'\n')
 link = ROOT/'target/zsh-dev'
 if link.is_symlink(): link.unlink()
