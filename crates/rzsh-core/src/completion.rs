@@ -17,6 +17,10 @@ fn path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsString::from_vec(bytes.to_vec()))
 }
 fn capture(command: &mut Command) -> Result<Vec<u8>, Outcome> {
+    capture_bounded(command, crate::protocol::MAX_FRAME - 1)
+}
+
+fn capture_bounded(command: &mut Command, max_bytes: usize) -> Result<Vec<u8>, Outcome> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -34,9 +38,9 @@ fn capture(command: &mut Command) -> Result<Vec<u8>, Outcome> {
         .stdout
         .take()
         .unwrap()
-        .take(crate::protocol::MAX_FRAME as u64)
+        .take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes);
-    if result.is_err() || bytes.len() >= crate::protocol::MAX_FRAME {
+    if result.is_err() || bytes.len() > max_bytes {
         let _ = child.kill();
         let _ = child.wait();
         return Err(Outcome::InvalidData);
@@ -136,6 +140,80 @@ fn git_globals(c: &Context) -> Vec<OsString> {
             ]
         })
         .collect()
+}
+
+const GIT_WORKTREE_ACTIONS: &[(&str, &str)] = &[
+    ("add", "Create a linked worktree"),
+    ("list", "List worktrees"),
+    ("lock", "Lock a linked worktree"),
+    ("move", "Move a linked worktree"),
+    ("prune", "Prune stale worktree records"),
+    ("remove", "Remove a linked worktree"),
+    ("repair", "Repair worktree records"),
+    ("unlock", "Unlock a linked worktree"),
+];
+
+fn git_worktree_paths(c: &Context, cwd: &Path, discovery: &mut Discovery) -> Vec<Entry> {
+    let [_, action] = c.positionals.as_slice() else {
+        return vec![];
+    };
+    let action = action.as_slice();
+    if !matches!(action, b"lock" | b"move" | b"remove" | b"unlock") {
+        return vec![];
+    }
+    // Unsupported flags may take a value of their own. Leave those contexts
+    // and move destinations to ordinary path completion.
+    let mut prior = c.words.iter().rev().map(Vec::as_slice);
+    if prior.find(|word| !matches!(*word, b"--" | b"--force" | b"-f")) != Some(action)
+        || prior.next() != Some(b"worktree")
+    {
+        return vec![];
+    }
+    let bytes = discovery.capture(
+        Command::new("git")
+            .args(git_globals(c))
+            .args(["worktree", "list", "--porcelain", "-z"])
+            .current_dir(cwd)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0"),
+    );
+    if bytes.is_empty() {
+        return vec![];
+    }
+    if !bytes.ends_with(b"\0\0") {
+        discovery.outcome = Outcome::InvalidData;
+        return vec![];
+    }
+    let mut entries = Vec::new();
+    let mut fields = bytes[..bytes.len() - 1].split(|&byte| byte == 0);
+    let mut main = true;
+    while let Some(field) = fields.next() {
+        let Some(name) = field
+            .strip_prefix(b"worktree ")
+            .filter(|name| name.starts_with(b"/"))
+        else {
+            discovery.outcome = Outcome::InvalidData;
+            return vec![];
+        };
+        let mut locked = false;
+        for attribute in fields.by_ref().take_while(|field| !field.is_empty()) {
+            if attribute.starts_with(b"worktree ") {
+                discovery.outcome = Outcome::InvalidData;
+                return vec![];
+            }
+            locked |= attribute == b"locked" || attribute.starts_with(b"locked ");
+        }
+        let available = match action {
+            b"lock" => !locked,
+            b"unlock" => locked,
+            _ => true,
+        };
+        if !main && available {
+            entries.push((name.to_vec(), "Linked worktree".into(), "literal"));
+        }
+        main = false;
+    }
+    entries
 }
 
 fn feature_identity<'a>(value: &'a [u8], sole_package: Option<&[u8]>) -> &'a [u8] {
@@ -270,9 +348,9 @@ fn cargo_values(
     }
     entries
 }
-type Entry = (Vec<u8>, String, &'static str);
+pub(crate) type Entry = (Vec<u8>, String, &'static str);
 
-fn docker_container_name(name: &[u8]) -> bool {
+fn docker_resource_name(name: &[u8]) -> bool {
     name.len() <= 255
         && name.first().is_some_and(u8::is_ascii_alphanumeric)
         && name
@@ -280,7 +358,65 @@ fn docker_container_name(name: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(b))
 }
 
-fn docker_inspect_containers(
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DockerImageRow {
+    repository: String,
+    tag: String,
+    #[serde(default, rename = "ID")]
+    id: String,
+    #[serde(default)]
+    digest: String,
+}
+
+impl DockerImageRow {
+    fn valid_repository(&self) -> bool {
+        let (first, path) = self
+            .repository
+            .split_once('/')
+            .map_or((self.repository.as_str(), None), |(first, path)| {
+                (first, Some(path))
+            });
+        let valid_first = if let Some((host, port)) = first.split_once(':') {
+            path.is_some()
+                && docker_resource_name(host.as_bytes())
+                && !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+        } else {
+            docker_resource_name(first.as_bytes())
+        };
+        self.repository.len() <= 255
+            && valid_first
+            && path.is_none_or(|path| {
+                path.split('/')
+                    .all(|part| docker_resource_name(part.as_bytes()))
+            })
+    }
+
+    fn valid_tag(&self) -> bool {
+        self.tag.len() <= 128
+            && self
+                .tag
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            && self
+                .tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    }
+}
+
+fn docker_sha256(reference: &str) -> Option<&str> {
+    reference.strip_prefix("sha256:").filter(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn docker_inspect_resources(
     r: &Request,
     c: &Context,
     cwd: &Path,
@@ -289,12 +425,49 @@ fn docker_inspect_containers(
     let [_, group, subcommand, prior @ ..] = c.words.as_slice() else {
         return vec![];
     };
-    if group != b"container"
-        || subcommand != b"inspect"
-        || (!c.prefix.is_empty() && !docker_container_name(&c.prefix))
-    {
+    let images = group == b"image";
+    let literal_operand = |word: &[u8]| {
+        if images {
+            // Permit registry ports, paths and digest syntax in existing operands.
+            word.len() <= 384
+                && word.first().is_some_and(u8::is_ascii_alphanumeric)
+                && word
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-/:@".contains(b))
+        } else {
+            docker_resource_name(word)
+        }
+    };
+    if subcommand != b"inspect" || (!c.prefix.is_empty() && !literal_operand(&c.prefix)) {
         return vec![];
     }
+    let (list_args, description): (&[&str], _) = match group.as_slice() {
+        b"container" => (
+            &["container", "ls", "--all", "--format", "{{json .Names}}"],
+            "Docker container",
+        ),
+        b"image" => (
+            &[
+                "image",
+                "ls",
+                "--all",
+                "--digests",
+                "--no-trunc",
+                "--format",
+                "json",
+            ],
+            "Docker image",
+        ),
+        b"network" => (
+            &["network", "ls", "--format", "{{json .Name}}"],
+            "Docker network",
+        ),
+        b"volume" => (
+            &["volume", "ls", "--format", "{{json .Name}}"],
+            "Docker volume",
+        ),
+        _ => return vec![],
+    };
     // Persistent Docker flags may appear after the edited operand, too.
     // Do not query a different context from the one the draft will use.
     let suffix = &r.line[c.end..];
@@ -325,50 +498,83 @@ fn docker_inspect_containers(
         let Some(arg) = arg else { continue };
         match arg {
             b"--" if options => options = false,
-            b"--size" | b"-s" if options => {}
+            b"--size" | b"-s" if options && group == b"container" => {}
+            b"--verbose" | b"-v" if options && group == b"network" => {}
             b"--format" | b"-f" if options => {
                 if args.next().flatten().is_none() {
                     return vec![];
                 }
             }
             _ if options && (arg.starts_with(b"--format=") || arg.starts_with(b"-f=")) => {}
-            _ if docker_container_name(arg) => {
+            _ if literal_operand(arg) => {
                 used.insert(arg);
             }
             _ => return vec![],
         }
     }
-    let output = discovery.output(
-        cwd,
-        "docker",
-        &["container", "ls", "--all", "--format", "{{json .Names}}"],
-    );
+    let output = discovery.output(cwd, "docker", list_args);
+    let bare_id_prefix = !c.prefix.is_empty() && c.prefix.iter().all(u8::is_ascii_hexdigit);
     let mut matches = BTreeSet::new();
+    let mut record = |name: &[u8]| {
+        if !used.contains(name)
+            && name
+                .get(..c.prefix.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&c.prefix))
+        {
+            matches.insert(name.to_vec());
+            if matches.len() > 500 {
+                matches.pop_last();
+            }
+        }
+    };
     for line in output
         .split(|&b| b == b'\n')
         .filter(|line| !line.is_empty())
     {
+        if images {
+            let Ok(image) = serde_json::from_slice::<DockerImageRow>(line) else {
+                discovery.outcome = Outcome::InvalidData;
+                return vec![];
+            };
+            if let Some(hex) = docker_sha256(&image.id)
+                && !used.contains(image.id.as_bytes())
+                && !used.contains(hex.as_bytes())
+            {
+                record(if bare_id_prefix { hex } else { &image.id }.as_bytes());
+            }
+            if image.valid_repository() {
+                if image.valid_tag() {
+                    record(format!("{}:{}", image.repository, image.tag).as_bytes());
+                }
+                if docker_sha256(&image.digest).is_some() {
+                    record(format!("{}@{}", image.repository, image.digest).as_bytes());
+                }
+            }
+            continue;
+        }
         let Ok(names) = serde_json::from_slice::<String>(line) else {
             discovery.outcome = Outcome::InvalidData;
             return vec![];
         };
-        for name in names.split(',').map(str::trim).map(str::as_bytes) {
-            if docker_container_name(name)
-                && !used.contains(name)
-                && name
-                    .get(..c.prefix.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&c.prefix))
-            {
-                matches.insert(name.to_vec());
-                if matches.len() > 500 {
-                    matches.pop_last();
+        for name in names
+            .split(|ch| group == b"container" && ch == ',')
+            .map(|name| {
+                if group == b"container" {
+                    name.trim()
+                } else {
+                    name
                 }
+            })
+            .map(str::as_bytes)
+        {
+            if docker_resource_name(name) {
+                record(name);
             }
         }
     }
     matches
         .into_iter()
-        .map(|name| (name, "Docker container".into(), "value"))
+        .map(|name| (name, description.into(), "value"))
         .collect()
 }
 
@@ -379,7 +585,7 @@ fn literal_entries(r: &Request, c: &Context) -> Vec<Entry> {
     if c.command || c.prefix.starts_with(b"$") {
         return vec![];
     }
-    let configured = configured_options(r, command, &c.positionals);
+    let configured = configured_options(r, c);
     if c.value == Some(Value::Configured) {
         return configured
             .filter(|(_, name)| Some(*name) == c.configured_option.as_deref())
@@ -399,24 +605,32 @@ fn literal_entries(r: &Request, c: &Context) -> Vec<Entry> {
     if !c.options_ended {
         entries.extend(
             configured
-                .filter(|(rule, _)| c.tail.is_empty() || rule.value.is_some())
+                .filter(|(rule, _)| c.tail.is_empty() || rule.takes_value())
+                .filter(|(_, name)| !c.short_group || name.len() == 2)
                 .map(|(rule, name)| {
-                    let description = if rule.value.is_some() {
+                    let description = if rule.takes_value() {
                         "Configured option".into()
                     } else {
                         rule.description.clone()
                     };
-                    (name.to_vec(), description, "option")
+                    let spelling = if c.short_group {
+                        [c.prefix.as_slice(), &name[1..]].concat()
+                    } else {
+                        name.to_vec()
+                    };
+                    (spelling, description, "option")
                 }),
         );
     }
-    if !c.head.is_empty() || !c.tail.is_empty() {
+    if c.short_group || !c.head.is_empty() || !c.tail.is_empty() {
         return entries;
     }
     entries.extend(
         r.completion_rules
             .iter()
-            .filter(|rule| rule.option.is_none() && rule.matches(command, after))
+            .filter(|rule| {
+                rule.option.is_none() && rule.matches(command, after, &c.positionals, &c.wrappers)
+            })
             .filter_map(|rule| {
                 Some((
                     rule.value.as_ref()?.as_bytes().to_vec(),
@@ -446,8 +660,103 @@ fn literal_entries(r: &Request, c: &Context) -> Vec<Entry> {
 }
 
 fn expand_home(c: &Context) -> bool {
-    // -F~/file is an attached literal argument, not shell word-initial tilde.
-    !(c.head == b"-F" && c.words.first().is_some_and(|command| command == b"ssh"))
+    // Joined short-option values aren't shell word-initial tildes.
+    if c.words.first().is_some_and(|word| word == b"tar") {
+        return !c.head.starts_with(b"-") || c.head.starts_with(b"--");
+    }
+    !matches!(
+        (c.words.first().map(Vec::as_slice), c.head.as_slice()),
+        (Some(b"ssh"), b"-F")
+            | (Some(b"cmake"), b"-S" | b"-B")
+            | (Some(b"curl"), b"-o" | b"-D" | b"-K" | b"-c")
+    )
+}
+
+fn dynamic_entries(r: &Request, c: &Context, discovery: &mut Discovery) -> Vec<Entry> {
+    let Some((command, after)) = c.words.split_first() else {
+        return vec![];
+    };
+    if c.unsafe_context || c.command || c.prefix.starts_with(b"$") {
+        return vec![];
+    }
+    let rules: Vec<_> = if c.value == Some(Value::Configured) {
+        configured_options(r, c)
+            .filter(|(_, name)| Some(*name) == c.configured_option.as_deref())
+            .map(|(rule, _)| rule)
+            .collect()
+    } else if c.value.is_none()
+        && !c.short_group
+        && c.head.is_empty()
+        && c.tail.is_empty()
+        && (c.options_ended || !c.prefix.starts_with(b"-"))
+    {
+        r.completion_rules
+            .iter()
+            .filter(|rule| {
+                rule.option.is_none() && rule.matches(command, after, &c.positionals, &c.wrappers)
+            })
+            .collect()
+    } else {
+        return vec![];
+    };
+    let mut entries = Vec::new();
+    for rule in rules {
+        let Some([program, args @ ..]) = rule.discover.as_deref() else {
+            continue;
+        };
+        discovery.attempted = true;
+        let mut command = Command::new(program);
+        command.args(args).env_clear().current_dir(path(&r.cwd));
+        let result = capture_bounded(&mut command, 16 * 1024).and_then(|bytes| {
+            let text = std::str::from_utf8(&bytes).map_err(|_| Outcome::InvalidData)?;
+            let mut values = Vec::new();
+            for line in text.lines().filter(|line| !line.is_empty()) {
+                if values.len() == 64 || line.len() > 256 || line.chars().any(char::is_control) {
+                    return Err(Outcome::InvalidData);
+                }
+                values.push((
+                    line.as_bytes().to_vec(),
+                    rule.description.clone(),
+                    "literal",
+                ));
+            }
+            Ok(values)
+        });
+        match result {
+            Ok(values) => entries.extend(values),
+            Err(outcome) if discovery.outcome == Outcome::Success => discovery.outcome = outcome,
+            Err(_) => {}
+        }
+    }
+    entries
+}
+
+fn path_rules<'a>(
+    r: &'a Request,
+    c: &'a Context,
+) -> Vec<&'a crate::completion_rules::CompletionRule> {
+    let Some((command, after)) = c.words.split_first() else {
+        return vec![];
+    };
+    if c.value == Some(Value::Configured) {
+        return configured_options(r, c)
+            .filter(|(rule, name)| {
+                rule.path.is_some() && Some(*name) == c.configured_option.as_deref()
+            })
+            .map(|(rule, _)| rule)
+            .collect();
+    }
+    if c.command || c.value.is_some() || !c.head.is_empty() || !c.tail.is_empty() {
+        return vec![];
+    }
+    r.completion_rules
+        .iter()
+        .filter(|rule| {
+            rule.option.is_none()
+                && rule.path.is_some()
+                && rule.matches(command, after, &c.positionals, &c.wrappers)
+        })
+        .collect()
 }
 
 fn local_candidates(r: &Request, c: &Context) -> Vec<Candidate> {
@@ -456,6 +765,7 @@ fn local_candidates(r: &Request, c: &Context) -> Vec<Candidate> {
     }
     let cwd = path(&r.cwd);
     let mut entries = literal_entries(r, c);
+    let path_rules = path_rules(r, c);
     if c.command && !c.prefix.starts_with(b"$") {
         for name in &r.commands {
             entries.push((name.clone(), "shell command".into(), "command"));
@@ -489,7 +799,13 @@ fn local_candidates(r: &Request, c: &Context) -> Vec<Candidate> {
             n.extend(name);
             entries.push((n, "shell variable".into(), "variable"));
         }
-    } else if c.value.is_none() || matches!(c.value, Some(Value::File | Value::Directory)) {
+    } else if c.value.is_none()
+        || !path_rules.is_empty()
+        || matches!(
+            c.value,
+            Some(Value::File | Value::Directory | Value::NpmWorkspace)
+        )
+    {
         let expanded = if c.prefix.starts_with(b"~/") && expand_home(c) {
             let mut p = r.home.clone();
             p.extend_from_slice(&c.prefix[1..]);
@@ -525,20 +841,50 @@ fn local_candidates(r: &Request, c: &Context) -> Vec<Candidate> {
                 {
                     continue;
                 }
+                let rule = path_rules.iter().find(|rule| rule.matches_path(&name, dir));
+                if !path_rules.is_empty() && (rule.is_none() || (!dir && !item.path().is_file())) {
+                    continue;
+                }
+                let kind = if dir { "directory" } else { "file" };
+                let description = rule
+                    .map(|rule| rule.description.as_str())
+                    .filter(|description| !description.is_empty())
+                    .unwrap_or(kind);
                 let mut insertion = c.prefix[..typed_split].to_vec();
                 insertion.extend_from_slice(n);
                 if dir {
                     insertion.push(b'/')
                 }
-                entries.push((
-                    insertion,
-                    if dir { "directory" } else { "file" }.into(),
-                    if dir { "directory" } else { "file" },
-                ));
+                entries.push((insertion, description.into(), kind));
             }
         }
     }
     candidates(r, c, entries)
+}
+
+fn rg_types(cwd: &Path, discovery: &mut Discovery) -> Vec<Entry> {
+    let bytes = discovery.output(cwd, "rg", &["--no-config", "--type-list"]);
+    let mut entries = Vec::new();
+    for line in bytes
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let mut fields = line.splitn(2, |&byte| byte == b':');
+        let name = fields.next().unwrap_or_default();
+        if name.is_empty()
+            || name.len() > 64
+            || !name.iter().all(u8::is_ascii_alphanumeric)
+            || !fields
+                .next()
+                .is_some_and(|patterns| !patterns.trim_ascii().is_empty())
+            || entries.len() == 512
+        {
+            discovery.outcome = Outcome::InvalidData;
+            return vec![];
+        }
+        entries.push((name.to_vec(), "ripgrep file type".into(), "value"));
+    }
+    entries
 }
 
 fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> Vec<Candidate> {
@@ -554,10 +900,17 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
     }
     let cwd = path(&r.cwd);
     let mut entries: Vec<Entry> = vec![];
+    let cmake_build_or_install = c.words.first().is_some_and(|word| word == b"cmake")
+        && c.values
+            .iter()
+            .any(|(name, _)| matches!(name.as_slice(), b"--build" | b"--install"));
     if !c.command && c.value.is_none() && !c.options_ended {
         let command = c.words.first().map(Vec::as_slice).unwrap_or(b"");
         let sub = c.positionals.first().map(Vec::as_slice).unwrap_or(b"");
         for spec in options(command, sub) {
+            if spec.value == Some(Value::CmakeConfig) && !cmake_build_or_install {
+                continue;
+            }
             if !c.tail.is_empty() && spec.value.is_none() {
                 continue;
             }
@@ -571,6 +924,19 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
             return candidates(r, c, entries);
         }
     }
+    let manifest_entries = match c.words.first().map(Vec::as_slice) {
+        Some(b"npm") => crate::npm_completion::entries(r, c, &cwd),
+        Some(b"make") => crate::make_completion::entries(r, c, &cwd),
+        _ => None,
+    };
+    if let Some(result) = manifest_entries {
+        discovery.attempted = true;
+        match result {
+            Ok(items) => entries.extend(items),
+            Err(outcome) => discovery.outcome = outcome,
+        }
+        return candidates(r, c, entries);
+    }
     let mut add = |values: &[(&str, &str)], kind| {
         for (name, desc) in values {
             entries.push((name.as_bytes().to_vec(), (*desc).into(), kind))
@@ -578,6 +944,133 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
     };
     if let Some(value) = c.value {
         match value {
+            Value::PythonModule => add(
+                &[
+                    ("compileall", "Compile Python source files"),
+                    ("http.server", "Run the standard library HTTP server"),
+                    ("json.tool", "Validate and format JSON"),
+                    ("pdb", "Run the debugger"),
+                    ("timeit", "Time Python statements"),
+                    ("unittest", "Run unit tests"),
+                    ("venv", "Create a virtual environment"),
+                    ("zipfile", "Work with ZIP files"),
+                ],
+                "value",
+            ),
+            Value::PythonWarning => add(
+                &[
+                    ("always", "Show every occurrence"),
+                    ("default", "Use the default warning action"),
+                    ("error", "Turn warnings into exceptions"),
+                    ("ignore", "Suppress the warning"),
+                    ("module", "Show once per module"),
+                    ("once", "Show once per process"),
+                ],
+                "value",
+            ),
+            Value::RustcEdition => add(
+                &[
+                    ("2015", "Rust 2015 edition"),
+                    ("2018", "Rust 2018 edition"),
+                    ("2021", "Rust 2021 edition"),
+                    ("2024", "Rust 2024 edition"),
+                ],
+                "value",
+            ),
+            Value::RustcCrateType => add(
+                &[
+                    ("bin", "Executable"),
+                    ("cdylib", "C-compatible dynamic library"),
+                    ("dylib", "Rust dynamic library"),
+                    ("lib", "Default Rust library type"),
+                    ("proc-macro", "Procedural macro library"),
+                    ("rlib", "Rust intermediate library"),
+                    ("staticlib", "Static native library"),
+                ],
+                "value",
+            ),
+            Value::RustcEmit => add(
+                &[
+                    ("asm", "Assembly"),
+                    ("dep-info", "Dependency information"),
+                    ("link", "Linked output"),
+                    ("llvm-bc", "LLVM bitcode"),
+                    ("llvm-ir", "LLVM IR"),
+                    ("metadata", "Crate metadata"),
+                    ("mir", "Mid-level intermediate representation"),
+                    ("obj", "Object code"),
+                ],
+                "value",
+            ),
+            Value::GrepBinaryFiles => add(
+                &[
+                    ("binary", "Use binary file detection"),
+                    ("text", "Treat binary input as text"),
+                    ("without-match", "Skip binary matches"),
+                ],
+                "value",
+            ),
+            Value::GrepDirectories => add(
+                &[
+                    ("read", "Read directories as input"),
+                    ("recurse", "Search directories recursively"),
+                    ("skip", "Skip directories"),
+                ],
+                "value",
+            ),
+            Value::KubectlOutput => add(
+                &[
+                    ("json", "JSON resource data"),
+                    ("name", "Resource names only"),
+                    ("wide", "Table with extra columns"),
+                    ("yaml", "YAML resource data"),
+                ],
+                "value",
+            ),
+            Value::JqIndent => {
+                for width in b'0'..=b'7' {
+                    entries.push((vec![width], "Indentation width".into(), "value"));
+                }
+            }
+            Value::CurlMethod => add(
+                &[
+                    ("DELETE", "Delete a resource"),
+                    ("GET", "Retrieve a resource"),
+                    ("HEAD", "Retrieve response headers"),
+                    ("OPTIONS", "Query available options"),
+                    ("PATCH", "Partially update a resource"),
+                    ("POST", "Submit data"),
+                    ("PUT", "Store a representation"),
+                ],
+                "value",
+            ),
+            Value::GoModMode => add(
+                &[
+                    ("mod", "Allow module updates"),
+                    ("readonly", "Disallow go.mod updates"),
+                    ("vendor", "Use the vendor directory"),
+                ],
+                "value",
+            ),
+            Value::RgType => entries.extend(rg_types(&cwd, discovery)),
+            Value::RgColor => add(
+                &[
+                    ("auto", "Color when appropriate"),
+                    ("always", "Always show color"),
+                    ("ansi", "Always use ANSI color escapes"),
+                    ("never", "Disable color"),
+                ],
+                "value",
+            ),
+            Value::CmakeConfig if cmake_build_or_install => add(
+                &[
+                    ("Debug", "Debug build"),
+                    ("Release", "Optimized build"),
+                    ("RelWithDebInfo", "Optimized build with debug information"),
+                    ("MinSizeRel", "Size-optimized build"),
+                ],
+                "value",
+            ),
             Value::Package | Value::Binary | Value::Features => {
                 entries.extend(cargo_values(c, &cwd, discovery))
             }
@@ -613,6 +1106,104 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
             .first()
             .map_or("", |s| std::str::from_utf8(s).unwrap_or(""));
         match command {
+            "kubectl" => match c.positionals.as_slice() {
+                [] => add(
+                    &[
+                        ("api-resources", "List API resource types"),
+                        ("config", "Inspect or change kubeconfig"),
+                        ("describe", "Show resource details"),
+                        ("explain", "Explain a resource schema"),
+                        ("get", "List resources"),
+                        ("logs", "Show container logs"),
+                        ("version", "Show Kubernetes version"),
+                    ],
+                    "option",
+                ),
+                [sub]
+                    if matches!(sub.as_slice(), b"get" | b"describe" | b"explain")
+                        && !c.values.iter().any(|(name, _)| {
+                            matches!(name.as_slice(), b"-f" | b"--filename" | b"--raw")
+                        }) =>
+                {
+                    add(
+                        &[
+                            ("configmaps", "Configuration maps"),
+                            ("cronjobs", "Scheduled jobs"),
+                            ("daemonsets", "Node-wide workloads"),
+                            ("deployments", "Deployment workloads"),
+                            ("ingresses", "Ingress routes"),
+                            ("jobs", "Run-to-completion workloads"),
+                            ("namespaces", "Namespace resources"),
+                            ("nodes", "Cluster nodes"),
+                            ("persistentvolumeclaims", "Storage claims"),
+                            ("pods", "Application pods"),
+                            ("replicasets", "Replica sets"),
+                            ("secrets", "Secret resources"),
+                            ("serviceaccounts", "Service accounts"),
+                            ("services", "Network services"),
+                            ("statefulsets", "Stateful workloads"),
+                        ],
+                        "value",
+                    )
+                }
+                [sub] if sub == b"config" => add(
+                    &[
+                        ("current-context", "Show the active context"),
+                        ("get-contexts", "List contexts"),
+                        ("use-context", "Select a context"),
+                        ("view", "Show kubeconfig"),
+                    ],
+                    "option",
+                ),
+                _ => {}
+            },
+            "go" => match c.positionals.as_slice() {
+                [] => add(
+                    &[
+                        ("build", "Compile packages"),
+                        ("clean", "Remove build files"),
+                        ("doc", "Show documentation"),
+                        ("env", "Show Go settings"),
+                        ("fmt", "Format Go source"),
+                        ("generate", "Run source generation"),
+                        ("get", "Adjust dependencies"),
+                        ("install", "Install packages"),
+                        ("list", "List packages or modules"),
+                        ("mod", "Module maintenance"),
+                        ("run", "Run a Go program"),
+                        ("test", "Test packages"),
+                        ("tool", "Run a Go tool"),
+                        ("version", "Show the Go version"),
+                        ("vet", "Check packages"),
+                        ("work", "Workspace maintenance"),
+                    ],
+                    "option",
+                ),
+                [group] if group == b"mod" => add(
+                    &[
+                        ("download", "Download modules"),
+                        ("edit", "Edit go.mod"),
+                        ("graph", "Print the dependency graph"),
+                        ("init", "Initialize a module"),
+                        ("tidy", "Reconcile dependencies"),
+                        ("vendor", "Copy dependencies to vendor"),
+                        ("verify", "Verify downloaded modules"),
+                        ("why", "Explain a dependency"),
+                    ],
+                    "option",
+                ),
+                [group] if group == b"work" => add(
+                    &[
+                        ("edit", "Edit go.work"),
+                        ("init", "Initialize a workspace"),
+                        ("sync", "Sync workspace dependencies"),
+                        ("use", "Add modules to the workspace"),
+                        ("vendor", "Copy workspace dependencies to vendor"),
+                    ],
+                    "option",
+                ),
+                _ => {}
+            },
             "git" => {
                 if c.positionals.is_empty() {
                     add(
@@ -633,6 +1224,7 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
                             ("status", "Show working-tree state"),
                             ("tag", "List or create tags"),
                             ("remote", "Manage remotes"),
+                            ("worktree", "Manage linked worktrees"),
                         ],
                         "option",
                     );
@@ -642,6 +1234,13 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
                     .positionals
                     .first()
                     .map_or("", |w| std::str::from_utf8(w).unwrap_or(""));
+                if sub == "worktree" {
+                    if c.positionals.len() == 1 && !c.options_ended {
+                        add(GIT_WORKTREE_ACTIONS, "option");
+                    }
+                    entries.extend(git_worktree_paths(c, &cwd, discovery));
+                    return candidates(r, c, entries);
+                }
                 let args = match sub {
                     _ if c.options_ended => vec![
                         "ls-files",
@@ -789,7 +1388,7 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
                     entries.clear();
                 }
             }
-            "docker" => entries.extend(docker_inspect_containers(r, c, &cwd, discovery)),
+            "docker" => entries.extend(docker_inspect_resources(r, c, &cwd, discovery)),
             _ => {}
         }
     }
@@ -841,9 +1440,24 @@ fn candidates(r: &Request, c: &Context, entries: Vec<Entry>) -> Vec<Candidate> {
             kind: kind.into(),
         });
     }
-    result.sort_by(|a, b| a.label.cmp(&b.label));
+    sort_candidates(&mut result, &c.prefix);
     result.truncate(500);
     result
+}
+
+fn sort_candidates(candidates: &mut [Candidate], prefix: &[u8]) {
+    if prefix.is_empty() {
+        candidates.sort_by(|a, b| a.label.cmp(&b.label));
+    } else {
+        let prefix = visible(prefix);
+        let query = crate::completion_match::Query::new(&prefix);
+        candidates.sort_by_cached_key(|candidate| {
+            (
+                query.prefix_rank(&candidate.label).unwrap_or(u8::MAX),
+                candidate.label.clone(),
+            )
+        });
+    }
 }
 fn command_presence(r: &Request) -> Outcome {
     let Some(range) = syntax::literal_command(&r.line) else {
@@ -964,13 +1578,16 @@ pub fn handle(r: Request, output: &mut impl std::io::Write) -> std::io::Result<(
         "command-check" | "redirection-check" | "highlight-check"
     ) {
         response.text = serde_json::to_string(&highlight_ranges(&r))?;
-    } else if r.kind == "complete" {
+    } else if matches!(r.kind.as_str(), "complete" | "complete-dynamic") {
         let c = context(&r);
         response.candidates = local_candidates(&r, &c);
         response.stage = Stage::Preliminary;
         protocol::write(output, &response)?;
         let mut discovery = Discovery::default();
         let mut providers = provider_candidates(&r, &c, &mut discovery);
+        if r.kind == "complete-dynamic" {
+            providers.extend(candidates(&r, &c, dynamic_entries(&r, &c, &mut discovery)));
+        }
         response.outcome = discovery.outcome;
         if response.outcome == Outcome::Success
             && providers.is_empty()
@@ -982,7 +1599,7 @@ pub fn handle(r: Request, output: &mut impl std::io::Write) -> std::io::Result<(
         providers.append(&mut response.candidates);
         let mut seen = BTreeSet::new();
         providers.retain(|c| seen.insert(c.insert.clone()));
-        providers.sort_by(|a, b| a.label.cmp(&b.label));
+        sort_candidates(&mut providers, &c.prefix);
         providers.truncate(500);
         response.candidates = providers;
         response.stage = Stage::Final;

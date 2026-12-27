@@ -140,8 +140,11 @@ prompt. Use `Alt-I` for a Zsh parser diagnostic on more complex drafts.
 
 Completion uses shell command/variable names, executable PATH entries, files,
 Git refs/remotes/paths, Cargo metadata, rustup lists, installed Homebrew formulae,
-SSH aliases/known hosts, and Docker commands, flags, and container names for
-`docker container inspect`. A bounded 750 ms cache accelerates repeated requests.
+SSH aliases/known hosts, and Docker commands, flags, and resource names for
+container, image, network, and volume inspection. `npm run` completes scripts
+from the nearest `package.json` or a selected workspace without running npm.
+`make` completes literal Makefile targets without running make. A bounded
+750 ms cache accelerates repeated requests.
 Use Alt-X → `complete-refresh` to bypass cached candidates for the current input
 (dismiss an open completion menu first). It has no default binding.
 It runs explicit provider commands in a separate
@@ -158,7 +161,9 @@ Disable selected built-ins in `config.toml`, for example:
 disabled_completion_providers = ["brew", "ssh"]
 ```
 
-IDs are `git`, `cargo`, `rustup`, `brew`, `ssh`, `docker` (all enabled by default).
+IDs are `git`, `cargo`, `rustup`, `brew`, `ssh`, `docker`, `npm`, `make`, `cmake`,
+`rg`, `go`, `curl`, `tar`, `jq`, `kubectl`, `python` (also `python3`), `rustc`, `grep`
+(all enabled by default).
 This applies to completion and provider suggestions, not Git prompt status or
 commands you execute. Shell/files remain available under the existing context
 rules. `rzsh-config help` lists effective states; reload with `rzsh-config reload`.

@@ -108,7 +108,7 @@ class Scenarios(unittest.TestCase):
             shell.expect_input('')
 
     def test_completion_pages_and_explicit_search_preserve_the_draft(self):
-        with self.session() as shell:
+        with self.session(rows=10) as shell:
             for index in range(8):
                 (shell.cwd / f'pager-{index:02}').touch()
             draft = 'print -r -- ./pager-'

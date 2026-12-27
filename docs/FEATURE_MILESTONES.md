@@ -43,15 +43,63 @@ shared-prefix extension. Idle highlighting for clearly missing initial literal
 commands uses Zsh's name tables and a bounded filesystem check.
 The same worker flags clearly invalid literal input and output redirections.
 The same pager offers Docker candidates and declarative user-defined positional
-arguments, subcommand-scoped flags and option values.
+arguments, subcommand-scoped flags, option values, and extension-filtered paths.
+Reusable definitions can be loaded from `completions.d/*.toml`. Declared short
+options can be grouped without losing preceding flags, and long options can
+complete optional values attached with `=`. Prefix conditions let a rule
+apply across argument positions within a subcommand.
+Wrapper conditions can restrict a rule to an exact `env`/`sudo` chain.
+Inline rules can opt into fixed-argument discovery helpers with bounded output
+and the completion worker deadline. Real Zsh PTY tests check exact arguments
+and local fallback on timeout.
+CMake completes paths for configure/build/install options and offers standard
+configuration names for build and install mode without launching CMake.
+Git worktree completion adds subcommands and discovers linked source paths
+with a read-only porcelain query.
+ripgrep completes file types with a fixed `--no-config --type-list` query,
+and recognizes color modes and file-valued options.
+Go completes commands, module and workspace subcommands, module modes, and
+selected path options without launching Go.
+curl completes request methods and file and directory options without
+invoking curl.
+tar completes archive paths and directory options, including common dashed
+short-option groups, without opening archives.
+jq completes file bindings after the variable name, plus filter paths, module
+directories, and indentation widths.
+kubectl completes common resource types, output formats, kubeconfig paths, and
+manifest paths without contacting a cluster.
+The Python, rustc, and grep slices use
+[Fish 4.3.0's completion definitions](https://github.com/fish-shell/fish-shell/tree/4.3.0/share/completions)
+as behavioral references, with native options and local paths and no Fish
+runtime dependency.
+An offline roff fixture experiment extracts flag-only declarations into
+reviewable TOML. A real Zsh PTY verifies insertion from the generated rules.
+Previewing the local macOS `DESCRIPTION` sections yielded 8 flag spellings
+for `cat`, 41 for `ls`, and 64 for `grep`. The `grep` preview skipped the
+explicit operand for `--after-context` but also surfaced `--label`, whose
+required operand is absent from its tag. This supports a review step before
+using generated rules.
 
 | Remaining completion work | Acceptance criteria |
 |---|---|
-| File rules | Let a rule select files, directories or specific extensions for an argument position. Keep redirection completion independent. |
-| Option syntax and conditions | Support grouped short options, optional arguments and rules that apply at multiple positions. Define how wrappers inherit command completions. |
-| Definition loading and coverage | Load reusable per-command definitions and broaden common command families. Evaluate manual-page generation for installed tools. |
-| Dynamic candidates | Define bounded, opt-in discovery with predictable inputs and timeout behavior. Verify replacements by checking the arguments Zsh actually receives. |
-| Matching and pager | Compare Fish's candidate ranking and navigation on large, mixed result sets. Preserve exact edits through filtering, selection and undo. |
+| Definition coverage | Broaden common command families and measure manual-page extraction coverage against installed tools. |
+
+Next command families to evaluate, prioritized for Python, Rust, and common
+shell utilities:
+
+| Command | First useful completion |
+|---|---|
+| `uv` | Project, tool, and Python subcommands; environment and requirements-file paths. |
+| `pytest` | Test paths, import modes, and output destinations. |
+| `cargo` | More test, documentation, and manifest flag coverage. |
+| `find` | Predicate values, starting paths, and the boundary before `-exec` commands. |
+| `rsync` | Local source and destination paths, plus filter-file and file-list options. |
+
+On 2026-12-27, `bash scripts/integration.sh` ran against the combined release
+build through the tar completion slice: 252 passed and one APFS raw-filename
+test was skipped (253 total, 244.859 seconds). This includes the real Zsh PTY
+checks for exact argument insertion. The local log is
+`target/combined-parity-integration.log`.
 
 Development validation on 2026-09-14: optimized build, formatting, Clippy and the
 full existing Rust test suite pass. The full integration run contains 71 cases:

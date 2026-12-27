@@ -181,6 +181,47 @@ class ResizeBoundaries(unittest.TestCase):
                 shell.expect_input(selected, cursor_column=22)
                 self.execute(shell, SECOND, 'tail')
 
+    def test_pager_height_changes_preserve_selection_and_exact_argument(self):
+        with self.session(columns=80, rows=24) as shell:
+            target = "./page-20 team's file"
+            for index in range(30):
+                name = target if index == 20 else f'page-{index:02}'
+                (shell.cwd / name).touch()
+
+            def expect_page(size, selected):
+                def matches(screen):
+                    rows = [row for row in screen.display
+                            if row.startswith(('  ./page-', '> ./page-'))]
+                    return len(rows) == size and any(row.startswith(f'> ./page-{selected:02}')
+                                                     for row in rows)
+                shell.expect_screen(matches, f'{size} candidates, page-{selected:02} selected')
+                self.untouched(shell)
+
+            draft = 'record ./page- tail'
+            shell.type(draft)
+            shell.send(b'\x1b[D' * len(' tail'))
+            shell.expect_input(draft, cursor_column=2 + len('record ./page-'))
+            shell.press('Tab')
+            expect_page(20, 0)
+            shell.press('PageDown')
+            expect_page(10, 20)
+            shell.resize(80, 7)
+            expect_page(3, 20)
+            shell.resize(80, 4)
+            expect_page(1, 20)
+            shell.resize(80, 10)
+            expect_page(6, 20)
+            shell.press('PageDown')
+            expect_page(6, 26)
+            shell.press('PageUp')
+            expect_page(6, 20)
+            shell.resize(80, 7)
+            expect_page(3, 20)
+            shell.press('Enter')
+            completed = "record './page-20 team'\\''s file'"
+            shell.expect_input(completed + ' tail', cursor_column=2 + len(completed))
+            self.execute(shell, target, 'tail')
+
     def test_filtered_completion_resize_and_cancel_restore_original_cursor(self):
         with tempfile.TemporaryDirectory(prefix='rzsh-resize-') as tmp:
             with ControlledWorker(Path(tmp)) as worker, self.session(

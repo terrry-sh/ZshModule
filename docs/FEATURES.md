@@ -5,12 +5,19 @@ visual acceptance and longer daily use remain separate release gates.
 
 ## F1: contextual completion
 
-The completion pager displays six candidates at a time. Page Up/Down moves
+The completion pager fits candidates into the rows left below the prompt and
+draft. Resizing keeps the selected candidate and recalculates the page size.
+On short screens, the pager gives the input cursor and a candidate priority
+over its heading. Page Up/Down moves
 through matching candidates; Ctrl-S opens or closes explicit search, and
 Shift-Tab from the editor opens completion with search already active. Typing
-filters candidates by label or description, and pasting in explicit search
-filters the list without editing the command. Closing search clears the filter;
-Escape dismisses the pager and leaves the command unchanged.
+filters candidates without editing the command, as does pasting in explicit
+search. Both initial Tab matches and pager search rank exact labels before
+prefixes, preferring matching case within each tier. Pager search then ranks
+label substrings, subsequences and description-only matches. Ties preserve
+the unfiltered order. If you move the selection, it stays on that candidate
+through search changes as long as the candidate still matches. Closing search
+clears the filter; Escape dismisses the pager and leaves the command unchanged.
 
 With `completion_auto_insert = true`, Tab inserts a sole match at the end of
 the replacement range, or extends a shared unquoted ASCII prefix and keeps the
@@ -37,6 +44,7 @@ A trailing space is added only when accepting at the end of input.
 | git -C repo restore --source=ma | Git refs in repo | Retain option prefix |
 | git rebase --onto ma / git branch -u ma | Git refs | Argument value |
 | git commit -m … | No speculative values | Message remains opaque |
+| git worktree move … / git worktree lock … | Registered linked worktree paths | Complete only the source operand |
 | git … -- … | Tracked paths | No options |
 | ssh -i … / ssh -F … | Paths | Shell-quoted values |
 | ssh al | Literal aliases and known hosts | Bounded Include traversal |
@@ -56,6 +64,12 @@ user config unless a supported literal `-F` selects another file (see below).
 Include traversal is limited to depth 8, 64 files, 256 KiB/file, 1 MiB total and
 8,192 directory entries. Conditional Host includes are conservative; Match
 includes are skipped. No Match/exec evaluation occurs.
+
+`git worktree` offers subcommands and absolute linked worktree paths for
+`lock`, `unlock`, `remove`, and the source operand of `move`. Discovery uses
+`git worktree list --porcelain -z` in the selected repository; it excludes the
+main worktree and respects lock state for `lock` and `unlock`. The destination
+of `move` and operands after unsupported flags use ordinary path completion.
 
 tests/completion_context_test.py checks candidates, ranges and arguments parsed
 or executed by the built Zsh. Existing worker tests cover cancellation, timeouts,
@@ -84,8 +98,20 @@ description = "Preview the deployment"
 Here, `deployctl deploy --ta<Tab>` offers `--target`, and both `--target sta<Tab>`
 and `--target=sta<Tab>` offer `staging blue`. A short option such as `-t` supports
 both `-t sta<Tab>` and `-tsta<Tab>`. Use one table per spelling and value.
-Options with values require an argument and offer the configured choices in
-that position. Omit `value` to declare a flag.
+Options with values require an argument by default and offer the configured
+choices in that position. Omit `value` and `path` to declare a flag.
+
+For a long option whose argument is optional, set `optional_value = true` on
+each of its value or path rules. Tab completes `--color=da` from those rules,
+while a bare `--color` does not consume the next word. Rules for one option in
+the same scope must agree on whether the value is required or optional.
+
+Declared short flags can be grouped. If `-q` and `-v` are flags and `-t`
+takes a value, `-qv<Tab>` offers extensions to that group and `-qvtsta<Tab>`
+completes the value for `-t` while keeping `-qvt`. `-qvt sta<Tab>` also works.
+The first value-taking option ends the group; any attached text, including
+`=`, belongs to its value. An unknown flag or the `--` separator stops grouped
+option completion. This applies to user-defined rules.
 
 For option rules, `after` matches the exact preceding positional words, such as
 a subcommand path. Options and recognized option values can occur between those
@@ -95,10 +121,66 @@ Omit `after` or set it to `[]` for the first position. Both forms exclude shell
 redirections and any supported wrapper. Option rules stop at `--`, and options
 defined in the built-in option schema keep their own behavior.
 
+Use `after_prefix` instead of `after` to apply a rule at multiple positions:
+
+```toml
+[[completion_rules]]
+command = "deployctl"
+after_prefix = ["deploy"]
+value = "staging blue"
+```
+
+This rule applies at both `deployctl deploy sta<Tab>` and
+`deployctl deploy project sta<Tab>`. `after_prefix` matches the exact leading
+sequence of **positional words**, so `deployer` does not match `deploy`, and
+`deploy` later in a different subcommand does not match. Flags and recognized
+option values are omitted from the positional sequence. The condition works
+for positional, option and path rules. It accepts one to eight words and
+cannot be combined with a nonempty `after`. Overlapping option scopes must
+agree on whether the option is a flag, requires a value, or takes an optional
+value.
+
+Use `wrappers = ["env"]` to enable a rule only through `env`, or `["sudo"]`
+to enable it only through `sudo`. Chains match exactly from outermost to
+innermost: `wrappers = ["sudo", "env"]` matches `sudo -n env …`. Use `[]` for
+direct invocations. Omitting `wrappers` keeps the rule available through any
+supported chain. Leading environment assignments do not count as wrappers.
+Rules still name the effective command, and completion never runs a wrapper.
+A condition can name up to eight wrappers, using the supported
+[wrapper forms](#f1-contextual-completion).
+
 `description` is optional. The editor quotes a configured value as one literal
 Zsh argument, including spaces and metacharacters, and leaves arguments after
 the edited token in place. Rules are static data. Rebuild the editor and worker
 together to use the option rule format.
+
+To complete paths instead of a fixed `value`, set `path = "file"` or
+`path = "directory"` on an argument or option rule. File rules also show
+directories so you can navigate into them. To filter files by their final
+extension, add `extensions = ["toml", "json"]` to a file rule. Extension matching
+is case-sensitive and the names omit the dot. For example:
+
+```toml
+[[completion_rules]]
+command = "deployctl"
+after = ["deploy"]
+option = "--manifest"
+path = "file"
+extensions = ["toml"]
+```
+
+Redirection targets still use ordinary file completion.
+
+To share definitions independently of your settings, put the same
+`[[completion_rules]]` tables in `completions.d/*.toml` next to `config.toml`.
+For example, put the `deployctl` tables above in `completions.d/deployctl.toml`.
+Files are loaded in filename order after inline rules at startup and on
+`rzsh-config reload`. Definition files accept only completion tables and can
+contain rules for any command. Both sources share the same validation and limits:
+duplicates or conflicting option roles across files reject the reload.
+The directory is limited to 256 entries, 32 TOML files, and 64 KiB per file.
+`rzsh-config show` includes the combined rules; removing a definition file
+takes effect on reload.
 
 Use `rzsh-config reload` to apply changes. Invalid rules leave the last good
 configuration active. Rules are limited to 128 entries and 32 KiB of text.
@@ -111,22 +193,201 @@ and then letters, digits, underscores or hyphens, up to 64 bytes total.
 Control characters, duplicate definitions and conflicting flag and value
 definitions for the same option in one scope are rejected.
 
+### Previewing flags from manual pages
+
+From a source checkout, run `python3 scripts/import_man_options.py COMMAND PAGE`
+with a local, uncompressed UTF-8 roff source file (up to 256 KiB). The preview
+prints TOML to stdout. Review the output before placing it in
+`completions.d` and reloading the configuration.
+
+This experiment handles a deliberately small subset: `.It Fl` tags in mdoc
+and `.TP` tags followed by `.B` or `.BR` in man, inside an `OPTIONS` section.
+Use `--section DESCRIPTION` when a page lists options under that heading.
+The preview recognizes simple comma-separated aliases and skips signatures with
+explicit operands. It does not render roff, follow includes, or infer option
+values or subcommand scopes. It stops scanning at macro definitions or
+conditionals. Generated flags use the ordinary rule scope
+before the first positional argument. Verify against the tool's help before
+using a generated rule: for example, the local macOS `grep` manual's tag for
+`--label` omits its required value, so the preview alone cannot infer its role.
+
 ### Docker completion
 
 The `docker` provider offers static first arguments (including `compose`,
 `container` and `image`), common subcommands, and selected flags. For example,
 `docker compose up --de<Tab>` offers `--detach` without requiring Docker.
 
-In a supported `docker container inspect` operand position, the worker runs
-`docker container ls --all --format '{{json .Names}}'` to complete names of
-running and stopped containers. It uses the configured Docker context and the
-usual worker deadline. It never runs `inspect`, forwards no options from the
-draft, and skips discovery when editing a flag or a `--format` value, or in a
-command with unsupported options (including explicit Docker host/context
-overrides). Already typed names on either side of the cursor are skipped. File candidates
-remain available through the normal fallback. Disable both static and discovery
-candidates with `disabled_completion_providers = ["docker"]`; user rules for
-`docker` remain available.
+In supported `inspect` operand positions, the worker completes resource names
+using one of these read-only queries:
+
+| Command being edited | Discovery command |
+|---|---|
+| `docker container inspect` | `docker container ls --all --format '{{json .Names}}'` |
+| `docker image inspect` | `docker image ls --all --digests --no-trunc --format json` |
+| `docker network inspect` | `docker network ls --format '{{json .Name}}'` |
+| `docker volume inspect` | `docker volume ls --format '{{json .Name}}'` |
+
+Image candidates include `repository:tag`, full `sha256:` image IDs, and
+`repository@sha256:…` digests known to the daemon. A bare hexadecimal prefix
+completes to a bare full ID. Untagged images are available by ID. The worker
+preserves registry hosts and ports in references and does not query registries.
+
+The queries use the configured Docker context and the usual worker deadline.
+The worker never runs `inspect` or forwards draft options. It skips discovery
+when editing a flag or a `--format` value, or when the draft contains unsupported
+options (including explicit Docker host/context overrides). Already typed names
+on either side of the cursor are skipped. File candidates remain available
+through the normal fallback. Disable both static and discovery candidates with
+`disabled_completion_providers = ["docker"]`; user rules for `docker` remain
+available.
+
+### npm script completion
+
+`npm run` and `npm run-script` complete the script-name argument by reading
+the `scripts` object in the nearest `package.json`, starting in the current
+directory and looking up at most 32 directories. The manifest must be a regular
+file at most 1 MiB. Only names with string-valued script definitions are offered;
+the worker does not run npm or evaluate script bodies.
+
+For a workspace, `npm run --workspace <Tab>` offers declared member package
+names. After you choose one, the next Tab completes scripts from that member's
+manifest. Start the selector with `./` to complete a member directory, for
+example `npm run --workspace ./packages/ap<Tab>`. Relative selectors resolve
+from the current working directory; exact absolute member paths are also
+supported. The provider accepts `-w` and `--workspace=...` too. It finds the
+nearest ancestor manifest with a `workspaces` array or `workspaces.packages`
+array, and supports explicit member directories and single-level patterns such
+as `packages/*`. It scans up to 64 patterns, 4,096 directory entries, and 128
+candidate member directories beneath the root. With repeated `--workspace` or
+`-w` selectors, script completion offers only scripts defined in every selected
+member. Up to 32 exact selectors can appear before or after the script name,
+before the `--` that introduces forwarded arguments. Unresolved selectors yield
+no script candidates. Recursive globs, exclusions, parent-directory selectors
+that select groups of workspaces, and `--prefix` overrides are outside this scope.
+
+Selection inserts one quoted argument and leaves any trailing `--` and
+forwarded script arguments in place. An invalid manifest leaves file completions
+available. Disable with `disabled_completion_providers = ["npm"]`.
+
+### Make target completion
+
+`make` completes literal targets and `.PHONY` names from the first Makefile
+found in the working directory, in this order: `GNUmakefile`, `makefile`,
+`Makefile`. Use a literal `-f FILE` (or `--file FILE`/`--makefile FILE`) to
+select one file explicitly. The worker reads up to 1 MiB from a regular file
+and never invokes make. It skips recipes, pattern targets, conditional blocks,
+macro bodies and continued lines. It does not follow `include` directives.
+Already typed targets are skipped; unsupported options such as `-C` leave
+ordinary file completion available. Disable the provider with
+`disabled_completion_providers = ["make"]`.
+
+### CMake completion
+
+`cmake` completes directories for `-S`, `-B`, `--build`, `--install`, `--open`,
+and installation prefix options. `-S` and `-B` also accept joined completions
+such as `-Bbuild`. For `-C`, `-P`, and `--toolchain`, it completes file paths.
+After `--build` or `--install`, `--config` suggests `Debug`, `Release`,
+`RelWithDebInfo`, and `MinSizeRel`; custom names can still be typed. Completion
+uses local paths and static values without invoking CMake.
+
+### ripgrep completion
+
+`rg` completes built-in file types for `-t`/`--type` and `-T`/`--type-not`,
+including joined short values (`-trust`) and long `=` forms. The worker runs
+the installed `rg --no-config --type-list` with the normal completion deadline.
+It does not pass draft patterns, paths, or custom type declarations to ripgrep.
+The `--color` option offers its fixed modes, and `-f`/`--file` and `--ignore-file`
+offer local paths. Disable the built-in provider with
+`disabled_completion_providers = ["rg"]`.
+
+### Go completion
+
+`go` completes common commands and the subcommands of `go mod` and `go work`.
+For `build`, `install`, `list`, `run`, `test`, and `vet`, `-mod` offers `mod`,
+`readonly`, and `vendor`; `-modfile` and `-overlay` offer local paths. The
+global `-C` option completes directories, and `go build -o` and `go test -o`
+complete output paths. Completion does not invoke Go. Disable its built-in
+provider with `disabled_completion_providers = ["go"]`.
+
+### curl completion
+
+`curl` completes common HTTP methods for `--request METHOD` and `-XMETHOD`.
+It offers local paths for output, config, cookie-jar, header-dump, and CA-bundle
+options. `--output-dir` and `--capath` offer directories. Headers and request
+bodies stay free-form. Completion does not invoke curl or make a request.
+Disable the built-in provider with `disabled_completion_providers = ["curl"]`.
+
+### tar completion
+
+`tar` completes paths for `-f`/`--file`, `-T`/`--files-from`, and
+`-X`/`--exclude-from`. `-C`/`--directory` offers directories. Common dashed flag
+groups such as `-xvf` or `-czf` accept a separate or joined archive path.
+Traditional dashless option groups and archive member names use ordinary
+completion. The provider does not run tar or inspect archives. Disable its
+built-in options with `disabled_completion_providers = ["tar"]`.
+
+### jq completion
+
+`jq` completes filter files for `-f`/`--from-file`, module directories for `-L`,
+and indentation widths from 0 to 7 for `--indent`. For `--rawfile NAME FILE`
+and `--slurpfile NAME FILE`, path completion starts after the variable name.
+`--arg` and `--argjson` accept their names and values as typed. Completion does
+not run jq or evaluate filters. Disable the built-in provider with
+`disabled_completion_providers = ["jq"]`.
+
+### kubectl completion
+
+`kubectl` offers common subcommands and resource types for `get`, `describe`,
+and `explain`. `kubectl get -o`/`--output` suggests `json`, `yaml`, `wide`, and
+`name`. `--kubeconfig` and `get`/`describe` manifest options offer local paths.
+The provider does not invoke kubectl, read kubeconfig contents, or query the
+cluster for namespaces, resource names, or custom resource types. Disable it
+with `disabled_completion_providers = ["kubectl"]`.
+
+### Python, rustc, and grep completion
+
+- `python` and `python3` share interpreter options, warning actions for `-W`,
+  and a curated set of runnable standard-library modules for `-m`. Interpreter
+  flags stop after a script, module, command string, stdin marker, or `--`.
+- `rustc` suggests editions (including 2024), individual crate and emission
+  types, and paths for `-o`, `--out-dir`, and `--sysroot`.
+- `grep` suggests binary-file and directory handling modes and paths for
+  `-f`/`--file` and `--exclude-from`. Patterns stay free-form.
+
+These providers do not invoke the commands during completion. The shared
+disable ID for `python` and `python3` is `python`.
+
+### Dynamic completion helpers
+
+To opt in, add a `discover` rule to your `config.toml`. It can supply
+positional arguments or option values and uses the same context conditions as
+literal rules. It cannot be combined with `value` or `path` in the same rule.
+
+```toml
+[[completion_rules]]
+command = "deployctl"
+after = ["publish"]
+option = "--target"
+discover = ["/opt/team/bin/list-deploy-targets", "--local"]
+description = "Deployment target"
+```
+
+Declare only helpers you trust. rzsh launches the absolute executable with
+the configured arguments, in the current directory, as the current user, with
+an empty environment and input redirected from `/dev/null`. Draft text and
+wrapper options aren't passed to it. Rules in `completions.d` cannot declare
+helpers. Discovery runs for explicit completion (Tab, Shift-Tab, or
+`complete-refresh`), and successful results use the ordinary short-lived
+cache. Configure up to eight helper rules, each with up to eight fixed
+arguments. The executable path and each argument are limited to 1,024 bytes.
+
+Print one UTF-8 candidate per line. Spaces and punctuation in a line become
+part of a single argument. Blank lines are ignored. Each helper is limited to
+16 KiB of output, 64 candidates, and 256 bytes per candidate. Control
+characters, invalid UTF-8, and oversized output discard that helper's results.
+Completion shares a one-second deadline with the other discovery providers;
+if it times out, rzsh stops the worker process group and shows the local
+candidates already available.
 
 ### Completion feedback and refresh (F6a)
 
@@ -173,7 +434,9 @@ disabled_completion_providers = ["brew", "ssh"]
 ```
 
 The default `[]` enables all built-ins. IDs are case-sensitive `git`,
-`cargo`, `rustup`, `brew`, `ssh`, `docker`; unknown IDs, duplicates and non-array/non-string
+`cargo`, `rustup`, `brew`, `ssh`, `docker`, `npm`, `make`, `cmake`, `rg`, `go`,
+`curl`, `tar`, `jq`, `kubectl`, `python`, `rustc`, `grep`;
+unknown IDs, duplicates and non-array/non-string
 values are rejected. `rzsh-config show` includes the canonical policy and
 `rzsh-config help` lists each provider's effective state, including the global
 `completions = false` override. Invalid reloads preserve the last-good settings;

@@ -17,6 +17,7 @@ pub struct Client {
     ready: Option<Response>,
     line_len: usize,
     preliminary: Option<Vec<Candidate>>,
+    retire_after_reply: bool,
 }
 impl Client {
     fn nonblocking(fd: i32) -> io::Result<()> {
@@ -64,6 +65,7 @@ impl Client {
         self.cache_key = None;
         self.ready = None;
         self.preliminary = None;
+        self.retire_after_reply = false;
     }
     pub fn request(&mut self, r: &Request) -> io::Result<()> {
         self.request_with_refresh(r, false)
@@ -82,7 +84,8 @@ impl Client {
             self.cancel();
         }
         self.line_len = r.line.len();
-        self.cache_key = if r.kind == "complete" {
+        self.retire_after_reply = r.kind == "complete-dynamic";
+        self.cache_key = if matches!(r.kind.as_str(), "complete" | "complete-dynamic") {
             Some(crate::cache::key(r))
         } else {
             None
@@ -237,6 +240,11 @@ impl Client {
             if let Some(key) = self.cache_key.take() {
                 crate::cache::put(key, &response);
             }
+            // A helper may have left descendants in the worker group even
+            // after closing its output and returning a successful result.
+            if self.retire_after_reply {
+                self.cancel();
+            }
             return Some(response);
         }
     }
@@ -289,6 +297,7 @@ mod tests {
             written: 0,
             ready: None,
             preliminary: None,
+            retire_after_reply: false,
         }
     }
     #[test]
@@ -374,6 +383,7 @@ mod tests {
             written: 0,
             ready: None,
             preliminary: None,
+            retire_after_reply: false,
         };
         let limit = Instant::now() + Duration::from_secs(1);
         while client.preliminary.is_none() {

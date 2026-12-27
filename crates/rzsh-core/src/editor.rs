@@ -195,6 +195,37 @@ fn extend_completion_prefix(b: &mut Buffer, candidates: &mut [Candidate]) -> boo
     true
 }
 
+fn menu_choices(menu: &[Candidate], filter: &str, actions: bool) -> Vec<usize> {
+    if filter.is_empty() {
+        return (0..menu.len()).collect();
+    }
+    if actions {
+        let query = filter.to_lowercase();
+        return menu
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| {
+                format!("{} {}", candidate.label, candidate.description)
+                    .to_lowercase()
+                    .contains(&query)
+            })
+            .map(|(index, _)| index)
+            .collect();
+    }
+    let query = crate::completion_match::Query::new(filter);
+    let mut ranked: Vec<_> = menu
+        .iter()
+        .enumerate()
+        .filter_map(|(index, candidate)| {
+            query
+                .pager_rank(&candidate.label, &candidate.description)
+                .map(|rank| (rank, index))
+        })
+        .collect();
+    ranked.sort_unstable();
+    ranked.into_iter().map(|(_, index)| index).collect()
+}
+
 pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) -> ReadResult {
     let mut cfg = config::current();
     let mut rules_revision = config::completion_rules_revision();
@@ -228,7 +259,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         path: path.clone(),
         home: home.clone(),
         disabled_completion_providers: cfg.disabled_completion_providers.clone(),
-        completion_rules: if kind == "complete" {
+        completion_rules: if matches!(kind, "complete" | "complete-dynamic") {
             cfg.completion_rules.clone()
         } else {
             vec![]
@@ -260,9 +291,13 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     let mut action_menu = false;
     let mut completion_search = false;
     let mut completion_tab = false;
-    const COMPLETION_PAGE_SIZE: usize = 6;
+    const ACTION_MENU_ROWS: usize = 6;
+    let mut completion_page_size = 1;
     let mut filter = String::new();
     let mut selected = 0;
+    let mut choices = Vec::new();
+    let mut choices_dirty = false;
+    let mut pinned_selection = false;
     let mut notice = String::new();
     let mut inspection: Option<(Vec<u8>, crate::diagnostics::Inspection)> = None;
     let mut checked_draft = Vec::new();
@@ -343,8 +378,10 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         if events & 2 != 0 {
             dirty = true
         }
-        if tty.dimensions() != dimensions {
-            dimensions = tty.dimensions();
+        let current_dimensions = tty.dimensions();
+        let resized = current_dimensions != dimensions;
+        if resized {
+            dimensions = current_dimensions;
             dirty = true
         }
         if let Some(response) = worker.poll()
@@ -383,6 +420,8 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                     menu = response.candidates;
                     filter.clear();
                     selected = 0;
+                    choices_dirty = true;
+                    pinned_selection = false;
                     dirty = true;
                     if completion_tab
                         && cfg.completion_auto_insert
@@ -521,20 +560,21 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         {
             picker.refresh();
         }
-        let query = filter.to_lowercase();
-        let choices: Vec<usize> = menu
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| {
-                query.is_empty()
-                    || format!("{} {}", c.label, c.description)
-                        .to_lowercase()
-                        .contains(&query)
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if selected >= choices.len() {
-            selected = 0
+        if choices_dirty {
+            let pinned = if pinned_selection {
+                choices.get(selected).copied()
+            } else {
+                None
+            };
+            choices = menu_choices(&menu, &filter, action_menu);
+            if !action_menu {
+                let position = pinned.and_then(|index| choices.iter().position(|&i| i == index));
+                selected = position.unwrap_or(0);
+                pinned_selection = position.is_some();
+            } else if selected >= choices.len() {
+                selected = 0;
+            }
+            choices_dirty = false;
         }
         let mut rows = vec![];
         if let Some(picker) = &directories {
@@ -555,27 +595,24 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             if !notice.is_empty() {
                 rows.push(visible(notice.as_bytes()));
             }
-            let start = if action_menu {
-                selected.saturating_sub(3)
-            } else {
-                selected / COMPLETION_PAGE_SIZE * COMPLETION_PAGE_SIZE
-            };
             if choices.is_empty() && !action_menu {
                 rows.push("No matching completions".into());
             }
-            for (position, &i) in choices
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(COMPLETION_PAGE_SIZE)
-            {
-                let c = &menu[i];
-                rows.push(format!(
-                    "{} {}  {}",
-                    if position == selected { ">" } else { " " },
-                    visible(c.label.as_bytes()),
-                    visible(c.description.as_bytes())
-                ));
+            if action_menu {
+                for (position, &i) in choices
+                    .iter()
+                    .enumerate()
+                    .skip(selected.saturating_sub(3))
+                    .take(ACTION_MENU_ROWS)
+                {
+                    let c = &menu[i];
+                    rows.push(format!(
+                        "{} {}  {}",
+                        if position == selected { ">" } else { " " },
+                        visible(c.label.as_bytes()),
+                        visible(c.description.as_bytes())
+                    ));
+                }
             }
         } else if worker.busy()
             && worker.elapsed() > Duration::from_millis(100)
@@ -593,35 +630,42 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         } else {
             String::new()
         };
+        let completion_visible = !action_menu && !menu.is_empty() && !choices.is_empty();
         if dirty {
             // Collapse queued keystrokes into a frame, while regularly painting
             // continuous input and still returning to the host for every key.
-            if !tty.input_waiting() || painted.elapsed() >= Duration::from_millis(8) {
-                render.draw(
-                    &tty,
-                    &Frame {
-                        header: &header,
-                        marker: &marker,
-                        prompt: cfg.prompt,
-                        prompt_failed: status != 0,
-                        bytes: &b.bytes,
-                        cursor: b.cursor,
-                        suggestion: ghost,
-                        menu: &rows,
-                        highlight: cfg.highlighting,
-                        highlight_incomplete: context == 0,
-                        live_diagnostics: if checked_draft == b.bytes {
-                            &live_diagnostics
-                        } else {
-                            &[]
-                        },
-                        light: cfg.theme == "light",
-                        diagnostic: inspection
-                            .as_ref()
-                            .filter(|(_, d)| d.status == 2)
-                            .map(|(_, d)| &d.range),
+            if (resized && completion_visible)
+                || !tty.input_waiting()
+                || painted.elapsed() >= Duration::from_millis(8)
+            {
+                let frame = Frame {
+                    header: &header,
+                    marker: &marker,
+                    prompt: cfg.prompt,
+                    prompt_failed: status != 0,
+                    bytes: &b.bytes,
+                    cursor: b.cursor,
+                    suggestion: ghost,
+                    menu: &rows,
+                    highlight: cfg.highlighting,
+                    highlight_incomplete: context == 0,
+                    live_diagnostics: if checked_draft == b.bytes {
+                        &live_diagnostics
+                    } else {
+                        &[]
                     },
-                );
+                    light: cfg.theme == "light",
+                    diagnostic: inspection
+                        .as_ref()
+                        .filter(|(_, d)| d.status == 2)
+                        .map(|(_, d)| &d.range),
+                };
+                if completion_visible {
+                    completion_page_size =
+                        render.draw_completion(&tty, &frame, &menu, &choices, selected);
+                } else {
+                    render.draw(&tty, &frame);
+                }
                 dirty = false;
                 painted = Instant::now();
             }
@@ -741,44 +785,51 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 }
                 Key::Tab | Key::Down => {
                     if !choices.is_empty() {
-                        selected = (selected + 1) % choices.len()
+                        selected = (selected + 1) % choices.len();
+                        pinned_selection = !action_menu;
                     }
                     continue;
                 }
                 Key::BackTab | Key::Up => {
                     if !choices.is_empty() {
-                        selected = (selected + choices.len() - 1) % choices.len()
+                        selected = (selected + choices.len() - 1) % choices.len();
+                        pinned_selection = !action_menu;
                     }
                     continue;
                 }
                 Key::PageUp | Key::PageDown if !action_menu => {
                     selected = if key == Key::PageUp {
-                        selected.saturating_sub(COMPLETION_PAGE_SIZE)
+                        selected.saturating_sub(completion_page_size)
                     } else {
-                        (selected + COMPLETION_PAGE_SIZE).min(choices.len().saturating_sub(1))
+                        (selected + completion_page_size).min(choices.len().saturating_sub(1))
                     };
+                    pinned_selection = !choices.is_empty();
                     continue;
                 }
                 Key::Ctrl(19) if !action_menu => {
                     completion_search = !completion_search;
                     if !completion_search {
                         filter.clear();
-                        selected = 0;
+                        choices_dirty = true;
                     }
                     continue;
                 }
                 Key::Text(text) => {
                     filter.push_str(&String::from_utf8_lossy(&text));
-                    selected = 0;
+                    choices_dirty = true;
+                    if action_menu {
+                        selected = 0;
+                    }
                     continue;
                 }
                 Key::Paste(text) if !action_menu && completion_search => {
                     filter.push_str(&String::from_utf8_lossy(&normalize_paste(&text)));
-                    selected = 0;
+                    choices_dirty = true;
                     continue;
                 }
                 Key::Ctrl(8) => {
                     filter.pop();
+                    choices_dirty = true;
                     continue;
                 }
                 Key::Enter | Key::Right => {
@@ -855,6 +906,8 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 action_menu = true;
                 filter.clear();
                 selected = 0;
+                choices_dirty = true;
+                pinned_selection = false;
                 menu = crate::actions::ACTIONS
                     .iter()
                     .map(|a| Candidate {
@@ -1078,11 +1131,17 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 pending = None;
                 completion_search = key == Key::BackTab;
                 completion_tab = key == Key::Tab;
+                let kind = if cfg
+                    .completion_rules
+                    .iter()
+                    .any(|rule| rule.discover.is_some())
+                {
+                    "complete-dynamic"
+                } else {
+                    "complete"
+                };
                 if worker
-                    .request_with_refresh(
-                        &request(id, "complete", &b, &cfg),
-                        key == Key::CompleteRefresh,
-                    )
+                    .request_with_refresh(&request(id, kind, &b, &cfg), key == Key::CompleteRefresh)
                     .is_ok()
                 {
                     pending = Some((id, b.bytes.clone(), b.cursor, "complete"));

@@ -1,5 +1,9 @@
 //! Lexical argument roles for completion. Never evaluate shell input.
-use crate::{completion_rules::CompletionRule, protocol::Request, syntax};
+use crate::{
+    completion_rules::{CompletionRule, Wrapper},
+    protocol::Request,
+    syntax,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Value {
@@ -10,6 +14,21 @@ pub enum Value {
     Features,
     Ref,
     Host,
+    NpmWorkspace,
+    CmakeConfig,
+    RgType,
+    RgColor,
+    GoModMode,
+    CurlMethod,
+    JqIndent,
+    KubectlOutput,
+    PythonModule,
+    PythonWarning,
+    RustcEdition,
+    RustcCrateType,
+    RustcEmit,
+    GrepBinaryFiles,
+    GrepDirectories,
     Opaque,
     Configured,
 }
@@ -22,6 +41,7 @@ pub struct OptionSpec {
     pub scopes: &'static [&'static str],
     pub names: &'static [&'static str],
     pub value: Option<Value>,
+    second_value: Option<Value>,
     pub description: &'static str,
 }
 
@@ -32,12 +52,24 @@ macro_rules! spec {
             scopes: $scopes,
             names: $names,
             value: $value,
+            second_value: None,
             description: $description,
         }
     };
 }
 
+macro_rules! jq_binding {
+    ($name:literal, $value:expr, $description:literal) => {
+        OptionSpec {
+            second_value: Some($value),
+            ..spec!(b"jq", &[], &[$name], Some(Opaque), $description)
+        }
+    };
+}
+
 use Value::*;
+const GO_BUILD_COMMANDS: &[&str] = &["build", "install", "list", "run", "test", "vet"];
+
 const OPTIONS: &[OptionSpec] = &[
     spec!(
         b"git",
@@ -335,9 +367,615 @@ const OPTIONS: &[OptionSpec] = &[
     spec!(b"ssh", &[], &["-D"], Some(Opaque), "Dynamic forwarding"),
     spec!(b"ssh", &[], &["-o"], Some(Opaque), "SSH option"),
     spec!(b"ssh", &[], &["-v"], None, "Verbose"),
+    spec!(
+        b"npm",
+        &["run", "run-script"],
+        &["--workspace", "-w"],
+        Some(NpmWorkspace),
+        "Select an npm workspace"
+    ),
+    spec!(b"cmake", &[], &["-S"], Some(Directory), "Source directory"),
+    spec!(b"cmake", &[], &["-B"], Some(Directory), "Build directory"),
+    spec!(b"cmake", &[], &["-C"], Some(File), "Initial cache script"),
+    spec!(b"cmake", &[], &["-P"], Some(File), "Run a CMake script"),
+    spec!(
+        b"cmake",
+        &[],
+        &["--build"],
+        Some(Directory),
+        "Build a generated tree"
+    ),
+    spec!(
+        b"cmake",
+        &[],
+        &["--install"],
+        Some(Directory),
+        "Install a generated tree"
+    ),
+    spec!(
+        b"cmake",
+        &[],
+        &["--open"],
+        Some(Directory),
+        "Open a generated tree"
+    ),
+    spec!(
+        b"cmake",
+        &[],
+        &["--prefix", "--install-prefix"],
+        Some(Directory),
+        "Installation prefix"
+    ),
+    spec!(
+        b"cmake",
+        &[],
+        &["--toolchain"],
+        Some(File),
+        "Toolchain file"
+    ),
+    spec!(
+        b"cmake",
+        &[],
+        &["--config"],
+        Some(CmakeConfig),
+        "Build configuration"
+    ),
+    spec!(b"cmake", &[], &["--help"], None, "Command help"),
+    spec!(b"cmake", &[], &["--version"], None, "CMake version"),
+    spec!(
+        b"rg",
+        &[],
+        &["-t", "--type"],
+        Some(RgType),
+        "Include a file type"
+    ),
+    spec!(
+        b"rg",
+        &[],
+        &["-T", "--type-not"],
+        Some(RgType),
+        "Exclude a file type"
+    ),
+    spec!(b"rg", &[], &["--color"], Some(RgColor), "Color output mode"),
+    spec!(
+        b"rg",
+        &[],
+        &["-f", "--file"],
+        Some(File),
+        "Read search patterns from a file"
+    ),
+    spec!(
+        b"rg",
+        &[],
+        &["--ignore-file"],
+        Some(File),
+        "Additional ignore file"
+    ),
+    spec!(
+        b"rg",
+        &[],
+        &["-e", "--regexp"],
+        Some(Opaque),
+        "Search pattern"
+    ),
+    spec!(
+        b"rg",
+        &[],
+        &["-g", "--glob", "--iglob"],
+        Some(Opaque),
+        "Path glob"
+    ),
+    spec!(
+        b"rg",
+        &[],
+        &["-F", "--fixed-strings"],
+        None,
+        "Literal search patterns"
+    ),
+    spec!(b"rg", &[], &["-i", "--ignore-case"], None, "Ignore case"),
+    spec!(
+        b"rg",
+        &[],
+        &["-n", "--line-number"],
+        None,
+        "Show line numbers"
+    ),
+    spec!(b"rg", &[], &["--hidden"], None, "Search hidden paths"),
+    spec!(b"rg", &[], &["--files"], None, "List searchable files"),
+    spec!(b"rg", &[], &["--json"], None, "JSON Lines output"),
+    spec!(b"go", &[""], &["-C"], Some(Directory), "Run in a directory"),
+    spec!(
+        b"go",
+        GO_BUILD_COMMANDS,
+        &["-mod"],
+        Some(GoModMode),
+        "Module download mode"
+    ),
+    spec!(
+        b"go",
+        GO_BUILD_COMMANDS,
+        &["-modfile"],
+        Some(File),
+        "Alternate go.mod file"
+    ),
+    spec!(
+        b"go",
+        GO_BUILD_COMMANDS,
+        &["-overlay"],
+        Some(File),
+        "Build overlay JSON file"
+    ),
+    spec!(
+        b"go",
+        &["build", "test"],
+        &["-o"],
+        Some(File),
+        "Output path"
+    ),
+    spec!(b"go", &["env"], &["-json"], None, "JSON output"),
+    spec!(
+        b"go",
+        &["env"],
+        &["-changed"],
+        None,
+        "Show changed settings"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-X", "--request"],
+        Some(CurlMethod),
+        "HTTP method"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-o", "--output"],
+        Some(File),
+        "Save response to a file"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["--output-dir"],
+        Some(Directory),
+        "Output directory"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-D", "--dump-header"],
+        Some(File),
+        "Save response headers to a file"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-K", "--config"],
+        Some(File),
+        "Read options from a file"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-c", "--cookie-jar"],
+        Some(File),
+        "Save cookies to a file"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["--cacert"],
+        Some(File),
+        "Certificate authority bundle"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["--capath"],
+        Some(Directory),
+        "Certificate authority directory"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-H", "--header"],
+        Some(Opaque),
+        "Request header"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-d", "--data", "--data-binary"],
+        Some(Opaque),
+        "Request data"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-I", "--head"],
+        None,
+        "Fetch response headers only"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-L", "--location"],
+        None,
+        "Follow redirects"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-s", "--silent"],
+        None,
+        "Hide progress and errors"
+    ),
+    spec!(
+        b"curl",
+        &[],
+        &["-S", "--show-error"],
+        None,
+        "Show errors in silent mode"
+    ),
+    spec!(b"curl", &[], &["-f", "--fail"], None, "Fail on HTTP errors"),
+    spec!(b"tar", &[], &["-c", "--create"], None, "Create an archive"),
+    spec!(
+        b"tar",
+        &[],
+        &["-x", "--extract"],
+        None,
+        "Extract an archive"
+    ),
+    spec!(
+        b"tar",
+        &[],
+        &["-t", "--list"],
+        None,
+        "List archive contents"
+    ),
+    spec!(b"tar", &[], &["-v", "--verbose"], None, "Verbose output"),
+    spec!(b"tar", &[], &["-z", "--gzip"], None, "Gzip compression"),
+    spec!(b"tar", &[], &["-j", "--bzip2"], None, "Bzip2 compression"),
+    spec!(b"tar", &[], &["-J", "--xz"], None, "XZ compression"),
+    spec!(b"tar", &[], &["-f", "--file"], Some(File), "Archive file"),
+    spec!(
+        b"tar",
+        &[],
+        &["-C", "--directory"],
+        Some(Directory),
+        "Change working directory"
+    ),
+    spec!(
+        b"tar",
+        &[],
+        &["-T", "--files-from"],
+        Some(File),
+        "Read archive member names from a file"
+    ),
+    spec!(
+        b"tar",
+        &[],
+        &["-X", "--exclude-from"],
+        Some(File),
+        "Read exclusions from a file"
+    ),
+    spec!(
+        b"tar",
+        &[],
+        &["--exclude"],
+        Some(Opaque),
+        "Exclude matching archive members"
+    ),
+    spec!(
+        b"jq",
+        &[],
+        &["-f", "--from-file"],
+        Some(File),
+        "Read the filter from a file"
+    ),
+    spec!(
+        b"jq",
+        &[],
+        &["-L"],
+        Some(Directory),
+        "Module search directory"
+    ),
+    spec!(
+        b"jq",
+        &[],
+        &["--indent"],
+        Some(JqIndent),
+        "Indentation width"
+    ),
+    jq_binding!("--arg", Opaque, "Bind a string to a variable"),
+    jq_binding!("--argjson", Opaque, "Bind JSON to a variable"),
+    jq_binding!("--rawfile", File, "Bind file contents to a variable"),
+    jq_binding!(
+        "--slurpfile",
+        File,
+        "Bind a file's JSON values to a variable"
+    ),
+    spec!(
+        b"jq",
+        &[],
+        &["-r", "--raw-output"],
+        None,
+        "Output strings without JSON quotes"
+    ),
+    spec!(
+        b"jq",
+        &[],
+        &["-c", "--compact-output"],
+        None,
+        "Compact JSON output"
+    ),
+    spec!(
+        b"jq",
+        &[],
+        &["-n", "--null-input"],
+        None,
+        "Use null instead of reading input"
+    ),
+    spec!(
+        b"jq",
+        &[],
+        &["-s", "--slurp"],
+        None,
+        "Read all inputs into an array"
+    ),
+    spec!(
+        b"jq",
+        &[],
+        &["-e", "--exit-status"],
+        None,
+        "Set exit status from the result"
+    ),
+    spec!(
+        b"kubectl",
+        &[],
+        &["--kubeconfig"],
+        Some(File),
+        "Kubeconfig file"
+    ),
+    spec!(
+        b"kubectl",
+        &[],
+        &["-n", "--namespace"],
+        Some(Opaque),
+        "Kubernetes namespace"
+    ),
+    spec!(
+        b"kubectl",
+        &[],
+        &["--context"],
+        Some(Opaque),
+        "Kubeconfig context"
+    ),
+    spec!(
+        b"kubectl",
+        &["get"],
+        &["-o", "--output"],
+        Some(KubectlOutput),
+        "Output format"
+    ),
+    spec!(
+        b"kubectl",
+        &["get", "describe"],
+        &["-f", "--filename"],
+        Some(File),
+        "Read a resource manifest"
+    ),
+    spec!(
+        b"kubectl",
+        &["get", "describe"],
+        &["-l", "--selector"],
+        Some(Opaque),
+        "Label selector"
+    ),
+    spec!(
+        b"kubectl",
+        &["get", "describe"],
+        &["-A", "--all-namespaces"],
+        None,
+        "Include all namespaces"
+    ),
+    spec!(
+        b"kubectl",
+        &["get"],
+        &["--raw"],
+        Some(Opaque),
+        "Raw API path"
+    ),
+    spec!(
+        b"kubectl",
+        &["get"],
+        &["-w", "--watch"],
+        None,
+        "Watch for changes"
+    ),
+    spec!(b"python", &[], &["-m"], Some(PythonModule), "Run a module"),
+    spec!(b"python", &[], &["-c"], Some(Opaque), "Run Python code"),
+    spec!(
+        b"python",
+        &[],
+        &["-W"],
+        Some(PythonWarning),
+        "Warning action"
+    ),
+    spec!(
+        b"python",
+        &[],
+        &["-X"],
+        Some(Opaque),
+        "Implementation-specific option"
+    ),
+    spec!(
+        b"python",
+        &[],
+        &["-B"],
+        None,
+        "Skip writing bytecode caches"
+    ),
+    spec!(
+        b"python",
+        &[],
+        &["-E"],
+        None,
+        "Ignore Python environment variables"
+    ),
+    spec!(b"python", &[], &["-I"], None, "Isolated mode"),
+    spec!(
+        b"python",
+        &[],
+        &["-i"],
+        None,
+        "Enter interactive mode after execution"
+    ),
+    spec!(b"python", &[], &["-O"], None, "Optimize bytecode"),
+    spec!(b"python", &[], &["-u"], None, "Unbuffered output"),
+    spec!(b"python", &[], &["-h", "--help"], None, "Interpreter help"),
+    spec!(
+        b"python",
+        &[],
+        &["-V", "--version"],
+        None,
+        "Show Python version"
+    ),
+    spec!(
+        b"rustc",
+        &[],
+        &["--edition"],
+        Some(RustcEdition),
+        "Language edition"
+    ),
+    spec!(
+        b"rustc",
+        &[],
+        &["--crate-type"],
+        Some(RustcCrateType),
+        "Crate output type"
+    ),
+    spec!(
+        b"rustc",
+        &[],
+        &["--emit"],
+        Some(RustcEmit),
+        "Compiler output kind"
+    ),
+    spec!(b"rustc", &[], &["-o"], Some(File), "Output file"),
+    spec!(
+        b"rustc",
+        &[],
+        &["--out-dir"],
+        Some(Directory),
+        "Output directory"
+    ),
+    spec!(
+        b"rustc",
+        &[],
+        &["--sysroot"],
+        Some(Directory),
+        "Toolchain sysroot"
+    ),
+    spec!(
+        b"rustc",
+        &[],
+        &["--target", "--crate-name", "--extern"],
+        Some(Opaque),
+        "Compiler argument"
+    ),
+    spec!(
+        b"rustc",
+        &[],
+        &["-C", "--codegen"],
+        Some(Opaque),
+        "Code generation option"
+    ),
+    spec!(b"rustc", &[], &["--test"], None, "Build a test harness"),
+    spec!(
+        b"rustc",
+        &[],
+        &["-V", "--version"],
+        None,
+        "Show compiler version"
+    ),
+    spec!(
+        b"grep",
+        &[],
+        &["--binary-files"],
+        Some(GrepBinaryFiles),
+        "Binary file handling"
+    ),
+    spec!(
+        b"grep",
+        &[],
+        &["-d", "--directories"],
+        Some(GrepDirectories),
+        "Directory handling"
+    ),
+    spec!(
+        b"grep",
+        &[],
+        &["-f", "--file"],
+        Some(File),
+        "Read patterns from a file"
+    ),
+    spec!(
+        b"grep",
+        &[],
+        &["--exclude-from"],
+        Some(File),
+        "Read exclusions from a file"
+    ),
+    spec!(
+        b"grep",
+        &[],
+        &["-e", "--regexp"],
+        Some(Opaque),
+        "Search pattern"
+    ),
+    spec!(
+        b"grep",
+        &[],
+        &["-E", "--extended-regexp"],
+        None,
+        "Use extended regular expressions"
+    ),
+    spec!(
+        b"grep",
+        &[],
+        &["-F", "--fixed-strings"],
+        None,
+        "Match fixed strings"
+    ),
+    spec!(b"grep", &[], &["-i", "--ignore-case"], None, "Ignore case"),
+    spec!(
+        b"grep",
+        &[],
+        &["-n", "--line-number"],
+        None,
+        "Show line numbers"
+    ),
+    spec!(
+        b"grep",
+        &[],
+        &["-v", "--invert-match"],
+        None,
+        "Show nonmatching lines"
+    ),
 ];
 
+fn is_python(command: &[u8]) -> bool {
+    matches!(command, b"python" | b"python3")
+}
+
 pub fn options(command: &[u8], subcommand: &[u8]) -> impl Iterator<Item = &'static OptionSpec> {
+    let command = if is_python(command) {
+        b"python"
+    } else {
+        command
+    };
     OPTIONS.iter().filter(move |spec| {
         spec.command == command
             && (spec.scopes.is_empty()
@@ -353,30 +991,117 @@ fn option_spec(command: &[u8], subcommand: &[u8], name: &[u8]) -> Option<&'stati
         .find(|spec| spec.names.iter().any(|alias| alias.as_bytes() == name))
 }
 
+fn second_option_value(command: &[u8], subcommand: &[u8], name: &[u8]) -> Option<Value> {
+    option_spec(command, subcommand, name)?.second_value
+}
+
 pub fn option(command: &[u8], subcommand: &[u8], name: &[u8]) -> Option<Value> {
     option_spec(command, subcommand, name).and_then(|spec| spec.value)
 }
 
 pub(crate) fn configured_options<'a>(
     r: &'a Request,
-    command: &'a [u8],
-    positionals: &'a [Vec<u8>],
+    context: &'a Context,
 ) -> impl Iterator<Item = (&'a CompletionRule, &'a [u8])> {
+    let command = context.words.first().map(Vec::as_slice).unwrap_or_default();
+    let positionals = &context.positionals;
     let subcommand = positionals.first().map(Vec::as_slice).unwrap_or_default();
     r.completion_rules.iter().filter_map(move |rule| {
         let name = rule.option.as_deref()?.as_bytes();
-        (rule.matches(command, positionals) && option_spec(command, subcommand, name).is_none())
-            .then_some((rule, name))
+        (rule.matches(command, positionals, positionals, &context.wrappers)
+            && option_spec(command, subcommand, name).is_none())
+        .then_some((rule, name))
     })
 }
 
-fn option_role(r: &Request, command: &[u8], positionals: &[Vec<u8>], name: &[u8]) -> Option<Value> {
-    let subcommand = positionals.first().map(Vec::as_slice).unwrap_or_default();
+fn option_role(r: &Request, context: &Context, name: &[u8], attached: bool) -> Option<Value> {
+    let command = context.words.first().map(Vec::as_slice).unwrap_or_default();
+    let subcommand = context
+        .positionals
+        .first()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     option(command, subcommand, name).or_else(|| {
-        configured_options(r, command, positionals)
-            .any(|(rule, spelling)| spelling == name && rule.value.is_some())
+        configured_options(r, context)
+            .any(|(rule, spelling)| {
+                spelling == name && rule.takes_value() && (attached || !rule.optional_value)
+            })
             .then_some(Value::Configured)
     })
+}
+
+enum ShortGroup {
+    Flags,
+    Value { option: [u8; 2], head_len: usize },
+}
+
+fn configured_short_group(r: &Request, context: &Context, word: &[u8]) -> Option<ShortGroup> {
+    if word.len() <= 2 || !word.starts_with(b"-") || word.starts_with(b"--") {
+        return None;
+    }
+    for (offset, &letter) in word[1..].iter().enumerate() {
+        let option = [b'-', letter];
+        let (rule, _) = configured_options(r, context).find(|(_, name)| *name == option)?;
+        if rule.takes_value() {
+            return Some(ShortGroup::Value {
+                option,
+                head_len: offset + 2,
+            });
+        }
+    }
+    Some(ShortGroup::Flags)
+}
+
+fn short_builtin_value(
+    command: &[u8],
+    subcommand: &[u8],
+    word: &[u8],
+) -> Option<([u8; 2], usize, Value)> {
+    if word.len() <= 2 || !word.starts_with(b"-") || word.starts_with(b"--") {
+        return None;
+    }
+    if command == b"tar" || is_python(command) {
+        for (offset, &letter) in word[1..].iter().enumerate() {
+            let name = [b'-', letter];
+            if let Some(role) = option_spec(command, b"", &name)?.value {
+                return Some((name, offset + 2, role));
+            }
+        }
+        return None;
+    }
+    let name = &word[..2];
+    let role = match (command, name) {
+        (b"cmake", b"-S" | b"-B") => Value::Directory,
+        (b"rg", b"-t" | b"-T") => Value::RgType,
+        (b"curl", b"-X") => Value::CurlMethod,
+        (b"curl", b"-o" | b"-D" | b"-K" | b"-c") => Value::File,
+        (b"kubectl", b"-o") => option(command, subcommand, name)?,
+        _ => return None,
+    };
+    Some(([name[0], name[1]], 2, role))
+}
+
+fn option_in_word<'a>(
+    r: &Request,
+    context: &Context,
+    word: &'a [u8],
+) -> Option<(Vec<u8>, Option<&'a [u8]>)> {
+    let command = context.words.first().map(Vec::as_slice).unwrap_or_default();
+    let subcommand = context
+        .positionals
+        .first()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if let Some((name, head_len, _)) = short_builtin_value(command, subcommand, word) {
+        let value = &word[head_len..];
+        return Some((name.to_vec(), (!value.is_empty()).then_some(value)));
+    }
+    if let Some(ShortGroup::Value { option, head_len }) = configured_short_group(r, context, word) {
+        let value = &word[head_len..];
+        return Some((option.to_vec(), (!value.is_empty()).then_some(value)));
+    }
+    let (name, inline) = word.split_once_byte(b'=');
+    option_role(r, context, name, inline.is_some()).map(|_| (name.to_vec(), inline))
 }
 
 pub struct Context {
@@ -387,10 +1112,12 @@ pub struct Context {
     pub tail: Vec<u8>,
     pub command: bool,
     pub words: Vec<Vec<u8>>,
+    pub wrappers: Vec<Wrapper>,
     pub positionals: Vec<Vec<u8>>,
     pub values: Vec<(Vec<u8>, Vec<u8>)>,
     pub value: Option<Value>,
     pub configured_option: Option<Vec<u8>>,
+    pub short_group: bool,
     pub options_ended: bool,
     pub unsafe_context: bool,
     pub used_features: Vec<Vec<u8>>,
@@ -408,18 +1135,21 @@ fn assignment(word: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
-/// Return the effective command offset, or None for an unsupported wrapper form.
-fn unwrap(words: &[Vec<u8>]) -> Option<usize> {
+/// Return the effective command and its outer-to-inner wrapper chain.
+fn unwrap(words: &[Vec<u8>]) -> Option<(usize, Vec<Wrapper>)> {
     let mut i = 0;
+    let mut wrappers = Vec::new();
     while i < words.len() {
         if assignment(&words[i]) {
             i += 1;
             continue;
         }
-        let wrapper = words[i].as_slice();
-        if wrapper != b"env" && wrapper != b"sudo" {
-            break;
-        }
+        let wrapper = match words[i].as_slice() {
+            b"env" => Wrapper::Env,
+            b"sudo" => Wrapper::Sudo,
+            _ => break,
+        };
+        wrappers.push(wrapper);
         i += 1;
         while i < words.len() {
             let word = words[i].as_slice();
@@ -427,7 +1157,7 @@ fn unwrap(words: &[Vec<u8>]) -> Option<usize> {
                 i += 1;
                 break;
             }
-            if wrapper == b"env" && assignment(word) {
+            if wrapper == Wrapper::Env && assignment(word) {
                 i += 1;
                 continue;
             }
@@ -436,8 +1166,8 @@ fn unwrap(words: &[Vec<u8>]) -> Option<usize> {
             }
             let (name, inline) = word.split_once_byte(b'=');
             let takes_value = match wrapper {
-                b"env" => matches!(name, b"-u" | b"--unset"),
-                _ => matches!(name, b"-u" | b"--user" | b"-g" | b"--group"),
+                Wrapper::Env => matches!(name, b"-u" | b"--unset"),
+                Wrapper::Sudo => matches!(name, b"-u" | b"--user" | b"-g" | b"--group"),
             };
             if takes_value {
                 i += if inline.is_some() { 1 } else { 2 };
@@ -446,8 +1176,8 @@ fn unwrap(words: &[Vec<u8>]) -> Option<usize> {
                 }
             } else if inline.is_none()
                 && match wrapper {
-                    b"env" => matches!(name, b"-i" | b"--ignore-environment"),
-                    _ => matches!(
+                    Wrapper::Env => matches!(name, b"-i" | b"--ignore-environment"),
+                    Wrapper::Sudo => matches!(
                         name,
                         b"-n" | b"--non-interactive" | b"-E" | b"-H" | b"--set-home"
                     ),
@@ -459,7 +1189,7 @@ fn unwrap(words: &[Vec<u8>]) -> Option<usize> {
             }
         }
     }
-    Some(i)
+    Some((i, wrappers))
 }
 
 trait SplitByte {
@@ -606,12 +1336,11 @@ pub fn context(r: &Request) -> Context {
         || prior.iter().any(|t| t.dynamic)
         || full.is_some_and(|t| t.dynamic && t.end > cursor);
     let mut words: Vec<_> = prior.iter().map(|t| t.value.clone()).collect();
-    let offset = unwrap(&words);
-    if let Some(i) = offset {
-        words.drain(..i);
-    } else {
+    let (offset, wrappers) = unwrap(&words).unwrap_or_else(|| {
         unsafe_context = true;
-    }
+        (0, vec![])
+    });
+    words.drain(..offset);
     let redirection = ts
         .last()
         .is_some_and(|t| t.kind == 3 && t.value.first().is_some_and(|b| b"<>".contains(b)))
@@ -632,38 +1361,49 @@ pub fn context(r: &Request) -> Context {
         tail: vec![],
         command,
         words,
+        wrappers,
         positionals: vec![],
         values: vec![],
         value: None,
         configured_option: None,
+        short_group: false,
         options_ended: false,
         unsafe_context,
         used_features: vec![],
         ssh_config: crate::ssh_config::ConfigFile::Default,
     };
     let cmd = c.words.first().map(Vec::as_slice).unwrap_or(b"");
-    let mut pending: Option<Vec<u8>> = None;
+    let python = is_python(cmd);
+    let mut pending: Option<(Vec<u8>, Option<Value>)> = None;
     for word in c.words.iter().skip(1) {
-        if let Some(name) = pending.take() {
+        if let Some((name, role)) = pending.take() {
+            let sub = c.positionals.first().map(Vec::as_slice).unwrap_or(b"");
+            if role.is_none()
+                && let Some(second) = second_option_value(cmd, sub, &name)
+            {
+                pending = Some((name.clone(), Some(second)));
+            }
+            c.options_ended |= python && matches!(name.as_slice(), b"-c" | b"-m");
             c.values.push((name, word.clone()));
-        } else if !c.options_ended && word == b"--" {
+        } else if !c.options_ended && (word == b"--" || (python && word == b"-")) {
             c.options_ended = true;
         } else if !c.options_ended && word.starts_with(b"-") {
-            let (name, inline) = word.split_once_byte(b'=');
-            if option_role(r, cmd, &c.positionals, name).is_some() {
+            if let Some((name, inline)) = option_in_word(r, &c, word) {
                 if let Some(value) = inline {
-                    c.values.push((name.to_vec(), value.to_vec()));
+                    c.options_ended |= python && matches!(name.as_slice(), b"-c" | b"-m");
+                    c.values.push((name, value.to_vec()));
                 } else {
-                    pending = Some(name.to_vec());
+                    pending = Some((name, None));
                 }
             }
         } else {
             c.positionals.push(word.clone());
+            c.options_ended |= python;
         }
     }
     let sub = c.positionals.first().map(Vec::as_slice).unwrap_or(b"");
-    if let Some(name) = pending {
-        c.value = option_role(r, cmd, &c.positionals, &name);
+    if let Some((name, role)) = pending {
+        c.value = role.or_else(|| option_role(r, &c, &name, false));
         if c.value == Some(Value::Configured) {
             c.configured_option = Some(name);
         }
@@ -683,33 +1423,42 @@ pub fn context(r: &Request) -> Context {
     // Later options constrain candidates too, without changing the active role.
     // Stop at shell operators; neither another command nor a redirect is an
     // argument to this command. Dynamic values are never passed to providers.
-    let mut later_pending = None;
+    let mut later_pending: Option<(Vec<u8>, bool)> = None;
     let mut ended = c.options_ended;
     for token in all.iter().filter(|t| t.start >= end && t.start > start) {
         if token.kind >= 3 || token.command {
             break;
         }
-        if let Some(name) = later_pending.take() {
+        if let Some((name, second)) = later_pending.take() {
+            if second {
+                later_pending = Some((name.clone(), false));
+            }
             if !token.dynamic {
                 c.values.push((name, token.value.clone()));
             }
         } else if token.value == b"--" {
             ended = true;
-        } else if !ended && !token.dynamic {
-            let (name, inline) = token.value.split_once_byte(b'=');
-            if option_role(r, cmd, &c.positionals, name).is_some() {
-                if let Some(value) = inline {
-                    c.values.push((name.to_vec(), value.to_vec()));
-                } else {
-                    later_pending = Some(name.to_vec());
-                }
+        } else if !ended
+            && !token.dynamic
+            && let Some((name, inline)) = option_in_word(r, &c, &token.value)
+        {
+            if let Some(value) = inline {
+                c.values.push((name, value.to_vec()));
+            } else {
+                let has_second = second_option_value(cmd, sub, &name).is_some();
+                later_pending = Some((name, has_second));
             }
         }
     }
     if c.value.is_none() && !c.options_ended && !redirection {
         let (name, inline) = c.prefix.split_once_byte(b'=');
-        if let Some(value) = inline
-            && let Some(kind) = option_role(r, cmd, &c.positionals, name)
+        if let Some((_, head_len, role)) = short_builtin_value(cmd, sub, &c.prefix)
+            && head_len < c.prefix.len()
+        {
+            c.value = Some(role);
+            c.head = c.prefix.drain(..head_len).collect();
+        } else if let Some(value) = inline
+            && let Some(kind) = option_role(r, &c, name, true)
             && (kind != Value::Configured || name.starts_with(b"--"))
         {
             c.value = Some(kind);
@@ -718,15 +1467,17 @@ pub fn context(r: &Request) -> Context {
             }
             c.head = [name, b"="].concat();
             c.prefix = value.to_vec();
-        } else if c.prefix.len() > 2
-            && c.prefix[0] == b'-'
-            && c.prefix[1].is_ascii_alphanumeric()
-            && option_role(r, cmd, &c.positionals, &c.prefix[..2]) == Some(Value::Configured)
-        {
-            // Short options take an attached value verbatim, including '='.
-            c.value = Some(Value::Configured);
-            c.head = c.prefix.drain(..2).collect();
-            c.configured_option = Some(c.head.clone());
+        } else {
+            match configured_short_group(r, &c, &c.prefix) {
+                Some(ShortGroup::Value { option, head_len }) => {
+                    // Keep all earlier flags; the remainder is the option's literal value.
+                    c.value = Some(Value::Configured);
+                    c.head = c.prefix.drain(..head_len).collect();
+                    c.configured_option = Some(option.to_vec());
+                }
+                Some(ShortGroup::Flags) if end == cursor => c.short_group = true,
+                _ => {}
+            }
         }
     }
     if redirection {
@@ -785,7 +1536,7 @@ pub fn context(r: &Request) -> Context {
         }
     }
     if cmd == b"ssh"
-        && let Some(command) = prior.get(offset.unwrap_or(0))
+        && let Some(command) = prior.get(offset)
     {
         c.ssh_config = ssh_config(r, command, &all);
     }

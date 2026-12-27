@@ -10,16 +10,40 @@ pub enum Provider {
     Brew,
     Ssh,
     Docker,
+    Npm,
+    Make,
+    Cmake,
+    Rg,
+    Go,
+    Curl,
+    Tar,
+    Jq,
+    Kubectl,
+    Python,
+    Rustc,
+    Grep,
 }
 
 impl Provider {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 18] = [
         Self::Git,
         Self::Cargo,
         Self::Rustup,
         Self::Brew,
         Self::Ssh,
         Self::Docker,
+        Self::Npm,
+        Self::Make,
+        Self::Cmake,
+        Self::Rg,
+        Self::Go,
+        Self::Curl,
+        Self::Tar,
+        Self::Jq,
+        Self::Kubectl,
+        Self::Python,
+        Self::Rustc,
+        Self::Grep,
     ];
 
     pub fn name(self) -> &'static str {
@@ -30,10 +54,25 @@ impl Provider {
             Self::Brew => "brew",
             Self::Ssh => "ssh",
             Self::Docker => "docker",
+            Self::Npm => "npm",
+            Self::Make => "make",
+            Self::Cmake => "cmake",
+            Self::Rg => "rg",
+            Self::Go => "go",
+            Self::Curl => "curl",
+            Self::Tar => "tar",
+            Self::Jq => "jq",
+            Self::Kubectl => "kubectl",
+            Self::Python => "python",
+            Self::Rustc => "rustc",
+            Self::Grep => "grep",
         }
     }
 
     pub fn for_command(command: &[u8]) -> Option<Self> {
+        if command == b"python3" {
+            return Some(Self::Python);
+        }
         Self::ALL
             .into_iter()
             .find(|provider| provider.name().as_bytes() == command)

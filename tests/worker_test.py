@@ -18,7 +18,9 @@ def request(cwd,line,kind='complete',home=None,env=None,cursor=None,disabled_pro
         frames.append(json.loads(remaining[4:4+size]))
         remaining = remaining[4+size:]
     assert all(f['id'] == 7 and f['version'] == PROTOCOL for f in frames)
-    assert [f['stage'] for f in frames] == (['preliminary', 'final'] if kind == 'complete' else ['final'])
+    assert [f['stage'] for f in frames] == (
+        ['preliminary', 'final'] if kind in ('complete', 'complete-dynamic') else ['final']
+    )
     return frames[-1]
 class Completion(unittest.TestCase):
     def setUp(self):self.temp=tempfile.TemporaryDirectory();self.root=pathlib.Path(self.temp.name)

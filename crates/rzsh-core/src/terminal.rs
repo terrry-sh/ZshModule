@@ -335,6 +335,7 @@ fn input_display(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     }
 }
 /// A complete immutable view of the current editor state.
+#[derive(Clone, Copy)]
 pub struct Frame<'a> {
     pub header: &'a str,
     pub marker: &'a str,
@@ -556,14 +557,70 @@ impl Renderer {
         let Layout { lines, caret } = frame.layout(cols);
         let start = caret.0.saturating_sub(height.saturating_sub(3));
         let end = (start + height.saturating_sub(1).max(1)).min(lines.len());
+        self.draw_view(t, &lines[start..end], (caret.0 - start, caret.1));
+    }
+
+    pub fn draw_completion(
+        &mut self,
+        t: &Terminal,
+        frame: &Frame<'_>,
+        candidates: &[crate::protocol::Candidate],
+        choices: &[usize],
+        selected: usize,
+    ) -> usize {
+        let (cols, height) = t.dimensions();
+        let Layout {
+            mut lines,
+            mut caret,
+        } = Frame {
+            menu: &[],
+            ..*frame
+        }
+        .layout(cols);
+        let budget = height.saturating_sub(1).max(1);
+        // Keep the caret and, whenever the terminal permits it, a candidate
+        // visible even when the draft alone would fill the viewport.
+        let input_rows = lines.len().min(budget.saturating_sub(1).max(1));
+        let start = caret.0.saturating_sub(input_rows - 1);
+        lines.truncate(start + input_rows);
+        lines.drain(..start);
+        caret.0 -= start;
+
+        let width = cols.saturating_sub(1).max(1);
+        let chrome_rows = (budget - lines.len()).saturating_sub(1);
+        lines.extend(
+            frame
+                .menu
+                .iter()
+                .take(chrome_rows)
+                .map(|row| clipped(row, width, false)),
+        );
+        let visible_choices = budget - lines.len();
+        let page_size = visible_choices.max(1);
+        let first = selected / page_size * page_size;
+        for (position, &index) in choices.iter().enumerate().skip(first).take(visible_choices) {
+            let candidate = &candidates[index];
+            let row = format!(
+                "{} {}  {}",
+                if position == selected { ">" } else { " " },
+                visible(candidate.label.as_bytes()),
+                visible(candidate.description.as_bytes()),
+            );
+            lines.push(clipped(&row, width, false));
+        }
+        self.draw_view(t, &lines, caret);
+        page_size
+    }
+
+    fn draw_view(&mut self, t: &Terminal, lines: &[String], caret: (usize, usize)) {
         let mut output = String::from("\r");
         if self.cursor_row > 0 {
             output += &format!("\x1b[{}A", self.cursor_row);
         }
         output += "\x1b[J";
-        output += &lines[start..end].join("\r\n");
+        output += &lines.join("\r\n");
         output += "\x1b[0m\r";
-        let up = end - 1 - caret.0;
+        let up = lines.len() - 1 - caret.0;
         if up > 0 {
             output += &format!("\x1b[{up}A");
         }
@@ -571,7 +628,7 @@ impl Renderer {
             output += &format!("\x1b[{}C", caret.1);
         }
         t.write(output.as_bytes());
-        self.cursor_row = caret.0 - start;
+        self.cursor_row = caret.0;
     }
     pub fn finish(&mut self, t: &Terminal) {
         t.write(b"\x1b[0m\x1b[J\r\n");

@@ -92,7 +92,8 @@ impl Config {
         Ok(())
     }
     pub fn load() -> Result<Self, String> {
-        let path = config_dir().join("config.toml");
+        let directory = config_dir();
+        let path = directory.join("config.toml");
         let mut c: Self = match std::fs::read_to_string(&path) {
             Ok(text) => toml::from_str(&text).map_err(|e| e.to_string())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
@@ -109,6 +110,10 @@ impl Config {
             }
         });
         c.validate()?;
+        crate::completion_rules::load_directory(
+            &directory.join("completions.d"),
+            &mut c.completion_rules,
+        )?;
         c.disabled_completion_providers.sort_unstable();
         Ok(c)
     }
