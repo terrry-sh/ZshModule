@@ -177,6 +177,20 @@ class InputBoundaries(unittest.TestCase):
                     shell.expect_input(command, cursor_column=14 + len(tail))
                     self.execute(shell, ('ABCD' + tail,), (command, 14 + len(tail)))
 
+    def test_paste_leaves_queued_input_for_the_foreground_command(self):
+        partial_marker = b'\x1b[20\x1b[201?'
+        command = b"read -r reply; record '" + partial_marker + b"' \"$reply\""
+        with self.session('paste-and-foreground-input') as shell:
+            shell.send(BEGIN + command + END + b'\rforeground input\n')
+            shell.wait(lambda: len(shell.events) == 2, 'foreground read completed',
+                       require_control=True)
+            self.assertEqual(shell.events[-1], (2, 0))
+            self.assertEqual((shell.cwd / 'observed').read_bytes(),
+                             partial_marker + b'\0foreground input\0')
+            self.assertEqual((shell.cwd / 'observed-err').read_bytes(), b'')
+            shell.expect_input('')
+            shell.exit()
+
     def test_paste_delimiter_splits_preserve_normalization_and_atomic_undo(self):
         payload = "record 'a\r\n界e\u0301🙂\rz'".encode()
         value = 'a\n界e\u0301🙂\nz'

@@ -39,9 +39,13 @@ pub enum Key {
     Escape,
     Eof,
 }
+const PASTE_END: &[u8; 6] = b"\x1b[201~";
+const PASTE_LIMIT: usize = 1024 * 1024;
+const PASTE_BATCH: usize = 4096;
+
 struct Paste {
     bytes: Vec<u8>,
-    tail: VecDeque<u8>,
+    end_match: usize,
     started: Instant,
     discarded: bool,
 }
@@ -113,9 +117,13 @@ impl Terminal {
         };
         unsafe { libc::poll(&mut fd, 1, 0) > 0 && fd.revents & libc::POLLIN != 0 }
     }
-    fn byte(&mut self, ms: i32) -> io::Result<Option<u8>> {
-        if let Some(b) = self.pending.pop_front() {
-            return Ok(Some(b));
+    fn read_input(&mut self, bytes: &mut [u8], ms: i32) -> io::Result<usize> {
+        if !self.pending.is_empty() {
+            let count = bytes.len().min(self.pending.len());
+            for (out, byte) in bytes.iter_mut().zip(self.pending.drain(..count)) {
+                *out = byte;
+            }
+            return Ok(count);
         }
         let mut p = libc::pollfd {
             fd: self.fd,
@@ -125,15 +133,13 @@ impl Terminal {
         let n = unsafe { libc::poll(&mut p, 1, ms) };
         if n < 0 {
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                return Ok(None);
+                return Ok(0);
             }
             return Err(io::Error::last_os_error());
         }
         if n == 0 {
-            return Ok(None);
+            return Ok(0);
         }
-        // Do not consume input destined for the command Zsh is about to run.
-        let mut bytes = [0; 1];
         let n = unsafe { libc::read(self.fd, bytes.as_mut_ptr().cast(), bytes.len()) };
         if n == 0 {
             return Err(io::Error::new(
@@ -142,10 +148,19 @@ impl Terminal {
             ));
         }
         if n < 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::Interrupted {
+                Ok(0)
+            } else {
+                Err(error)
+            };
         }
-        self.pending.extend(&bytes[..n as usize]);
-        Ok(self.pending.pop_front())
+        Ok(n as usize)
+    }
+    fn byte(&mut self, ms: i32) -> io::Result<Option<u8>> {
+        // Leave input for the command Zsh is about to run in the terminal.
+        let mut byte = [0];
+        Ok((self.read_input(&mut byte, ms)? != 0).then_some(byte[0]))
     }
     fn paste_key(&mut self) -> io::Result<Option<Key>> {
         let mut paste = self.paste.take().unwrap();
@@ -158,26 +173,40 @@ impl Terminal {
             )));
         }
         // Return regularly so Zsh can process signals and provider deadlines.
-        for index in 0..4096 {
-            let Some(byte) = self.byte(if index == 0 { 30 } else { 0 })? else {
+        let mut remaining = PASTE_BATCH;
+        let mut bytes = [0; PASTE_END.len()];
+        while remaining != 0 {
+            // A read may reach the earliest possible end marker but never pass
+            // it, so input queued after the paste remains available to Zsh.
+            let count = remaining.min(PASTE_END.len() - paste.end_match);
+            let read = self.read_input(
+                &mut bytes[..count],
+                if remaining == PASTE_BATCH { 30 } else { 0 },
+            )?;
+            if read == 0 {
                 break;
-            };
-            paste.tail.push_back(byte);
-            if paste.tail.len() > 6 {
-                paste.tail.pop_front();
+            }
+            remaining -= read;
+            for &byte in &bytes[..read] {
+                paste.end_match = if byte == PASTE_END[paste.end_match] {
+                    paste.end_match + 1
+                } else {
+                    // The marker begins with ESC and contains no other ESC.
+                    usize::from(byte == PASTE_END[0])
+                };
             }
             if !paste.discarded {
-                paste.bytes.push(byte);
+                paste.bytes.extend_from_slice(&bytes[..read]);
             }
-            if paste.tail.iter().copied().eq(b"\x1b[201~".iter().copied()) {
-                return if paste.discarded || paste.bytes.len().saturating_sub(6) > 1024 * 1024 {
+            if paste.end_match == PASTE_END.len() {
+                return if paste.discarded || paste.bytes.len() - PASTE_END.len() > PASTE_LIMIT {
                     Ok(Some(Key::PasteStatus("Paste discarded.")))
                 } else {
-                    paste.bytes.truncate(paste.bytes.len() - 6);
+                    paste.bytes.truncate(paste.bytes.len() - PASTE_END.len());
                     Ok(Some(Key::Paste(paste.bytes)))
                 };
             }
-            if !paste.discarded && paste.bytes.len() > 1024 * 1024 + 6 {
+            if !paste.discarded && paste.bytes.len() - paste.end_match > PASTE_LIMIT {
                 paste.discarded = true;
                 paste.bytes.clear();
                 self.paste = Some(paste);
@@ -232,7 +261,7 @@ impl Terminal {
                         b"[200~" => {
                             self.paste = Some(Paste {
                                 bytes: vec![],
-                                tail: VecDeque::new(),
+                                end_match: 0,
                                 started: Instant::now(),
                                 discarded: false,
                             });

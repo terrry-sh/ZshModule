@@ -49,10 +49,13 @@ contracts and three new harness-negative checks. Their 20-run corpus passed 200
 scenarios without retries; full integration passed 125 cases plus one existing
 APFS-specific skip.
 M7.4's selected local corpus is now complete (15 positive groups / 91 scenarios).
-Its hosted-CI gate remains open; local completion does not sign off v1.
-The `gh` CLI is now installed, but hosted CI inspection is blocked by invalid GitHub credentials (HTTP 401 from
-`gh auth status`, HTTP 404 when listing repository runs). User re-authentication
-is required; no hosted results are inferred from local runs.
+Its hosted CI gate remains open. Retained integration logs from Actions run
+`48547713116` show that both macOS profiles failed the exact-limit and
+one-byte-below-limit paste cases. The decoder now batches reads up to the
+earliest possible end marker, leaving subsequent input for Zsh. Local release
+PTY tests passed at, below, and above the limit and verified that a foreground
+command receives input queued after the paste. Hosted verification of the
+decoder change is still pending.
 
 ## Ordered backlog
 
