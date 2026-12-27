@@ -21,8 +21,12 @@ GIT_LONG = {
                '--set-upstream-to', '--unset-upstream', '--verbose'],
 }
 CARGO_LONG = ['--all-features', '--bin', '--color', '--config', '--exclude', '--features',
-              '--help', '--jobs', '--manifest-path', '--no-default-features', '--package',
+              '--help', '--jobs', '--manifest-path', '--message-format', '--no-default-features', '--package',
               '--profile', '--release', '--target', '--target-dir', '--workspace']
+CARGO_SCOPED = {
+    'doc': ['--document-private-items', '--no-deps', '--open'],
+    'test': ['--doc', '--no-fail-fast', '--no-run'],
+}
 SHORT = {
     'restore': ['-S', '-W', '-p', '-q', '-s'],
     'rebase': ['-i', '-q', '-v'],
@@ -100,9 +104,10 @@ esac'''),
     def test_exact_cargo_name_sets_and_value_taking_short_aliases(self):
         for sub in ('build', 'check', 'test', 'run', 'clippy', 'doc'):
             with self.subTest(sub=sub):
-                self.exact(f'cargo {sub} --<CURSOR>'.encode(), b'--', CARGO_LONG)
+                names = CARGO_LONG + CARGO_SCOPED.get(sub, [])
+                self.exact(f'cargo {sub} --<CURSOR>'.encode(), b'--', names)
                 self.exact(f'cargo {sub} -<CURSOR>'.encode(), b'-',
-                           CARGO_LONG + ['-F', '-j', '-p'])
+                           names + ['-F', '-j', '-p'])
         self.no_discovery()
 
     def test_name_replacement_handles_wrappers_quotes_redirections_and_equal_tail(self):
