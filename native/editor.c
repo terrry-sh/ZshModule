@@ -9,6 +9,7 @@ extern int rzsh_read(int fd, int context, int flags, int status);
 extern size_t rzsh_result(unsigned char *out, size_t cap);
 extern int rzsh_command(int kind, char **args);
 extern int rzsh_report_probe(int status, size_t start, size_t end, const unsigned char *message, size_t len);
+extern int rzsh_complete_query(const unsigned char *line, size_t len, const char *cursor);
 
 static char *current_line;
 static int current_cursor;
@@ -282,6 +283,41 @@ bin_config(UNUSED(char *name), char **args, UNUSED(Options ops), int func)
 }
 
 /**/
+static int
+bin_complete(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
+{
+    const char *cursor = NULL;
+    char *line;
+    size_t allocation;
+    int len, result;
+    if (args[0] && !strcmp(args[0], "--help") && !args[1]) {
+        puts("usage: rzsh-complete [--cursor BYTE] [--] LINE");
+        return 0;
+    }
+    if (args[0] && !strcmp(args[0], "--cursor") && args[1]) {
+        cursor = args[1];
+        args += 2;
+    }
+    if (args[0] && !strcmp(args[0], "--"))
+        args++;
+    else if (args[0] && args[0][0] == '-')
+        goto invalid;
+    if (!args[0] || args[1])
+        goto invalid;
+    allocation = strlen(args[0]) + 1;
+    line = ztrdup(args[0]);
+    unmetafy(line, &len);
+    queue_signals();
+    result = rzsh_complete_query((unsigned char *)line, (size_t)len, cursor);
+    zfree(line, allocation);
+    unqueue_signals();
+    return result;
+invalid:
+    zwarnnam(name, "usage: rzsh-complete [--cursor BYTE] [--] LINE");
+    return 2;
+}
+
+/**/
 static char *
 editor_entry(int cmd, va_list ap)
 {
@@ -374,8 +410,9 @@ static struct builtin bintab[] = {
     BUILTIN("abbr", 0, bin_config, 0, -1, 0, NULL, NULL),
     BUILTIN("rzsh-config", 0, bin_config, 0, -1, 1, NULL, NULL),
     BUILTIN("rzsh-probe", 0, bin_probe, 1, 2, 0, NULL, NULL),
+    BUILTIN("rzsh-complete", BINF_HANDLES_OPTS, bin_complete, 0, -1, 0, NULL, NULL),
 };
-static struct features module_features = { bintab, 3, NULL, 0, NULL, 0, NULL, 0, 0 };
+static struct features module_features = { bintab, 4, NULL, 0, NULL, 0, NULL, 0, 0 };
 
 /**/
 int

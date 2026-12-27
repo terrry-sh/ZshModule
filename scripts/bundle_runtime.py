@@ -131,6 +131,7 @@ HELP = """rzsh local development bundle (not an installed or published release)
   rzsh doctor [--json]          Verify complete bundle and runtime compatibility
   rzsh init                     Explicitly create example config; never overwrite
   rzsh configure [--print-path] Open the offline settings form or print its path
+  rzsh completions inspect [--cursor BYTE] [--] LINE  Inspect completion candidates as JSON
   rzsh [Zsh arguments]          Noninteractive/other Zsh modes
 Requires arm64 macOS and Python >=3.9 on PATH; see manifest.json for minimum OS.
 Providers are optional. Native-terminal/daily-use acceptance remains separate.
@@ -155,6 +156,13 @@ def main():
                 for check in report['checks']:
                     print(('OK' if check['passed'] else 'FAIL') + ' ' + check['name'] + ': ' + check['detail'])
             return 0 if all(check['passed'] for check in report['checks']) else 1
+        if command == 'completions':
+            if args[1:2] != ['inspect']:
+                print('Usage: rzsh completions inspect [--cursor BYTE] [--] LINE', file=sys.stderr)
+                return 2
+            os.execve(str(root / 'libexec/zsh'),
+                      ['zsh', '-dfc', 'zmodload rzsh/editor || exit; rzsh-complete "$@"', 'rzsh'] + args[2:],
+                      env)
         if command == 'configure':
             if args[1:] not in ([], ['--print-path']):
                 print('Usage: rzsh configure [--print-path]', file=sys.stderr)

@@ -1,7 +1,7 @@
 name=rzsh/editor
 link=dynamic
 load=no
-autofeatures="b:rzsh-probe b:abbr b:rzsh-config"
+autofeatures="b:rzsh-probe b:rzsh-complete b:abbr b:rzsh-config"
 objects="editor.o"
 
 :<<\Make

@@ -1293,6 +1293,59 @@ esac''')
         }))
         self.assertEqual(self.names(cases[0][0]), [])
 
+    def test_completion_inspection_reports_the_same_literal_edit_as_tab(self):
+        config = '''
+suggestions = false
+[[completion_rules]]
+command = "deployctl"
+option = "--target"
+value = "team's build"
+description = "Fixture target"
+'''
+        config_dir = self.root / 'config'
+        config_dir.mkdir()
+        (config_dir / 'config.toml').write_text(config)
+        env = dict(self.env, HOME=str(self.root), RZSH_CONFIG_DIR=str(config_dir))
+        prefix = 'print 界 | deployctl --target=te'
+        suffix = ' --keep'
+        draft = prefix + 'OLD' + suffix
+        cursor = len(prefix.encode())
+        args = ['--cursor', str(cursor), draft]
+        launcher = str(ROOT / 'target/bin/rzsh')
+
+        def query(*arguments):
+            return subprocess.run([launcher, 'completions', 'inspect', *arguments],
+                                  cwd=self.root, env=env, capture_output=True, timeout=5)
+
+        report = query(*args)
+        self.assertEqual(report.returncode, 0, report.stderr)
+        report = json.loads(report.stdout)
+        self.assertEqual((report['cursor'], report['outcome']), (cursor, 'success'))
+        candidate, = report['candidates']
+        raw = draft.encode()
+        self.assertEqual(raw[candidate['start']:candidate['end']], b'--target=teOLD')
+        completed = raw[:candidate['start']] + bytes(candidate['insert']) + raw[candidate['end']:]
+        self.assertEqual(completed.decode(), "print 界 | deployctl '--target=team'\\''s build'" + suffix)
+        self.assertNotEqual(query('--cursor', '1', '界').returncode, 0)
+        marker = self.root / 'must-not-run'
+        avoided = query('print $(touch ' + shlex.quote(str(marker)) + ')')
+        self.assertEqual(avoided.returncode, 0, avoided.stderr)
+        self.assertEqual(json.loads(avoided.stdout)['candidates'], [])
+        self.assertFalse(marker.exists())
+
+        with Session(self.id(), columns=100, config=config) as shell:
+            builtin = shell.capture('rzsh-complete ' + shlex.join(args))
+            self.assertEqual(builtin.status, 0, builtin.stderr)
+            self.assertEqual(json.loads(builtin.stdout), report)
+            shell.type(draft)
+            shell.send(b'\x1b[D' * len('OLD' + suffix))
+            shell.press('Tab')
+            shell.expect_screen(lambda s: any("team's build  Fixture target" in row for row in s.display),
+                                'inspected completion selected by Tab')
+            shell.press('Enter')
+            shell.expect_input(completed.decode(),
+                               cursor_column=2 + len(completed.decode().removesuffix(suffix)) + 1)
+
     def test_uv_pytest_cargo_find_and_rsync_complete_exact_arguments(self):
         for name in ('requirements dev.txt', 'pytest settings.ini', 'reference file', 'host:files'):
             (self.root / name).touch()

@@ -19,6 +19,7 @@ def help_text():
   rzsh doctor [--json]          Check this bundle, configuration and providers
   rzsh init                     Create example config.toml without overwriting files
   rzsh configure [--print-path] Open the offline settings form or print its path
+  rzsh completions inspect [--cursor BYTE] [--] LINE  Inspect completion candidates as JSON
   rzsh [Zsh arguments]          Pass other arguments to the bundled Zsh
 
 Inside the shell: rzsh-config help, rzsh-config reload, abbr list.

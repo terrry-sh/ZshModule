@@ -218,6 +218,12 @@ pub fn current() -> Config {
         s.as_ref().unwrap().clone()
     })
 }
+pub(crate) fn inspect_config() -> Result<Config, String> {
+    CURRENT
+        .with(|slot| slot.borrow().clone())
+        .map_or_else(Config::load, Ok)
+}
+
 pub fn completion_policy() -> (bool, bool, Vec<crate::providers::Provider>) {
     CURRENT
         .with(|slot| {

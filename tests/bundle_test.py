@@ -116,6 +116,19 @@ class Bundle(unittest.TestCase):
         self.assertFalse((self.home / '.config').exists())
         self.assertFalse((self.home / '.local').exists())
 
+    def test_moved_bundle_can_inspect_completions(self):
+        if ARCHIVE is not None and 'rzsh completions inspect' not in (
+            self.bundle / 'libexec/bundle_runtime.py'
+        ).read_text():
+            self.skipTest('Archive predates rzsh completions inspect')
+        result = self.cli('completions', 'inspect', 'rustc --edition=2024')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['outcome'], 'success')
+        self.assertEqual([item['label'] for item in report['candidates']], ['2024'])
+        self.assertFalse((self.home / '.config').exists())
+        self.assertFalse((self.home / '.local').exists())
+
     def test_moved_stock_noninteractive_and_doctor_use_only_bundle_components(self):
         script = '[[ ! -o restricted ]] || exit 91; print -r -- "$MODULE_PATH"; print -r -- "$FPATH"; print -r -- "$RZSH_WORKER"; print RESULT:$((6*7)); zmodload'
         result = self.cli('-c', script)

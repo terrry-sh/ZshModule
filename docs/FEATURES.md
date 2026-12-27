@@ -404,6 +404,16 @@ Completion shares a one-second deadline with the other discovery providers;
 if it times out, rzsh stops the worker process group and shows the local
 candidates already available.
 
+### Inspecting completion candidates
+
+Run `rzsh completions inspect LINE`, or `rzsh-complete LINE` in a running
+rzsh session, to see completion candidates without inserting them. Pass
+`--cursor BYTE` to query a position inside the draft; otherwise the cursor
+is at the end. The JSON includes the outcome, candidate descriptions,
+byte replacement ranges, and the literal bytes Tab would insert. The query
+uses the same worker deadline and explicit providers as Tab. It does not
+execute the draft.
+
 ### Completion feedback and refresh (F6a)
 
 Dismiss an open completion menu with Ctrl-G, then use Alt-X and select

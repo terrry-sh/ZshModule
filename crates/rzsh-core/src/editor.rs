@@ -77,6 +77,107 @@ fn names(host: &impl Host, key: i32) -> Vec<Vec<u8>> {
     }
     out
 }
+struct CompletionContext {
+    cwd: Vec<u8>,
+    home: Vec<u8>,
+    path: Vec<u8>,
+    commands: Vec<Vec<u8>>,
+    variables: Vec<Vec<u8>>,
+}
+
+impl CompletionContext {
+    fn snapshot(host: &impl Host) -> Self {
+        Self {
+            cwd: host.value(0, 0),
+            home: host.value(1, 0),
+            path: std::env::var_os("PATH").map_or_else(Vec::new, |path| path.as_bytes().to_vec()),
+            commands: names(host, 5),
+            variables: names(host, 6),
+        }
+    }
+
+    fn request(
+        &self,
+        id: u64,
+        kind: &str,
+        line: &[u8],
+        cursor: usize,
+        cfg: &config::Config,
+    ) -> Request {
+        Request {
+            version: crate::protocol::VERSION,
+            id,
+            kind: kind.into(),
+            cwd: self.cwd.clone(),
+            line: line.to_vec(),
+            cursor,
+            commands: self.commands.clone(),
+            variables: self.variables.clone(),
+            path: self.path.clone(),
+            home: self.home.clone(),
+            disabled_completion_providers: cfg.disabled_completion_providers.clone(),
+            completion_rules: if matches!(kind, "complete" | "complete-dynamic") {
+                cfg.completion_rules.clone()
+            } else {
+                vec![]
+            },
+        }
+    }
+}
+
+fn explicit_completion_kind(cfg: &config::Config) -> &'static str {
+    if cfg
+        .completion_rules
+        .iter()
+        .any(|rule| rule.discover.is_some())
+    {
+        "complete-dynamic"
+    } else {
+        "complete"
+    }
+}
+
+pub fn inspect_completion(host: &impl Host, line: &[u8], cursor: usize) -> Result<String, String> {
+    if line.contains(&0) {
+        return Err("the draft contains a NUL byte".into());
+    }
+    if cursor > line.len() || !crate::buffer::grapheme_boundaries(line).contains(&cursor) {
+        return Err("the cursor must be on a grapheme boundary within the draft".into());
+    }
+    let cfg = config::inspect_config()?;
+    if !cfg.completions {
+        return Err("completions are disabled".into());
+    }
+    let request = CompletionContext::snapshot(host).request(
+        1,
+        explicit_completion_kind(&cfg),
+        line,
+        cursor,
+        &cfg,
+    );
+    let mut worker = Client::default();
+    worker
+        .request(&request)
+        .map_err(|error| error.to_string())?;
+    let response = loop {
+        if let Some(response) = worker.poll() {
+            break response;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let notice = response
+        .error
+        .as_deref()
+        .unwrap_or_else(|| response.outcome.notice(!response.candidates.is_empty()));
+    Ok(serde_json::json!({
+        "cursor": cursor,
+        "outcome": response.outcome,
+        "notice": notice,
+        "candidates": response.candidates,
+    })
+    .to_string())
+}
+
 fn command_path(host: &impl Host) -> Option<Vec<u8>> {
     let mut path = Vec::new();
     for key in [7, 8] {
@@ -233,37 +334,20 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     let Ok(mut tty) = Terminal::new(fd) else {
         return ReadResult::Eof;
     };
-    let cwd = host.value(0, 0);
+    let snapshot = CompletionContext::snapshot(host);
+    let cwd = snapshot.cwd.as_slice();
     if context == 0 {
-        crate::recent_directories::observe(&cwd, cfg.record_directories);
+        crate::recent_directories::observe(cwd, cfg.record_directories);
     }
-    let home = host.value(1, 0);
+    let home = snapshot.home.as_slice();
     let duration = String::from_utf8_lossy(&host.value(3, 0))
         .parse::<f64>()
         .unwrap_or(0.0);
-    let commands = names(host, 5);
-    let variables = names(host, 6);
-    let path = std::env::var_os("PATH").map_or(vec![], |p| p.as_bytes().to_vec());
     let mut worker = Client::default();
     let mut id = 1u64;
     let mut pending: Option<(u64, Vec<u8>, usize, &str)> = None;
-    let request = |id, kind: &str, b: &Buffer, cfg: &config::Config| Request {
-        version: crate::protocol::VERSION,
-        id,
-        kind: kind.into(),
-        cwd: cwd.clone(),
-        line: b.bytes.clone(),
-        cursor: b.cursor,
-        commands: commands.clone(),
-        variables: variables.clone(),
-        path: path.clone(),
-        home: home.clone(),
-        disabled_completion_providers: cfg.disabled_completion_providers.clone(),
-        completion_rules: if matches!(kind, "complete" | "complete-dynamic") {
-            cfg.completion_rules.clone()
-        } else {
-            vec![]
-        },
+    let request = |id, kind: &str, b: &Buffer, cfg: &config::Config| {
+        snapshot.request(id, kind, &b.bytes, b.cursor, cfg)
     };
     let mut render = Renderer::default();
     let mut b = Buffer::default();
@@ -279,10 +363,10 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     };
     let mut history_version = 0;
     let mut history_checked = Instant::now();
-    let mut affinity = crate::history::affinity(&cwd);
+    let mut affinity = crate::history::affinity(cwd);
     // Affinity and provider suggestions must not reorder or invent Zsh history.
     let mut suggestion_history = history.clone();
-    crate::history::rank(&mut suggestion_history, &cwd);
+    crate::history::rank(&mut suggestion_history, cwd);
     let mut hist_index = None;
     let mut scratch = Vec::new();
     let mut search: Option<crate::history_picker::Picker> = None;
@@ -348,7 +432,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 notice.clear();
             }
             suggestion_history = history.clone();
-            crate::history::rank(&mut suggestion_history, &cwd);
+            crate::history::rank(&mut suggestion_history, cwd);
             auto_requested.clear();
             cfg.disabled_completion_providers = disabled;
             cfg.completions = completions;
@@ -471,7 +555,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             if version != history_version {
                 let selected = picker.selected(&history).cloned();
                 history = history_snapshot(host);
-                affinity = crate::history::affinity(&cwd);
+                affinity = crate::history::affinity(cwd);
                 history_version = version;
                 picker.refresh(&history, &affinity, selected.as_deref());
                 dirty = true;
@@ -626,7 +710,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             rows.push(diagnostic.row());
         }
         let header = if context == 0 {
-            prompt(&cwd, &home, &git, status, duration)
+            prompt(cwd, home, &git, status, duration)
         } else {
             String::new()
         };
@@ -973,7 +1057,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                         },
                     );
                     render.finish(&tty);
-                    crate::history::record(&b.bytes, &cwd);
+                    crate::history::record(&b.bytes, cwd);
                     return ReadResult::Accepted(b.bytes);
                 }
             }
@@ -1117,7 +1201,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                     history = history_snapshot(host);
                 }
                 history_checked = Instant::now();
-                affinity = crate::history::affinity(&cwd);
+                affinity = crate::history::affinity(cwd);
                 let mut picker = crate::history_picker::Picker::new(
                     &b,
                     cfg.history_match == "fuzzy",
@@ -1131,15 +1215,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 pending = None;
                 completion_search = key == Key::BackTab;
                 completion_tab = key == Key::Tab;
-                let kind = if cfg
-                    .completion_rules
-                    .iter()
-                    .any(|rule| rule.discover.is_some())
-                {
-                    "complete-dynamic"
-                } else {
-                    "complete"
-                };
+                let kind = explicit_completion_kind(&cfg);
                 if worker
                     .request_with_refresh(&request(id, kind, &b, &cfg), key == Key::CompleteRefresh)
                     .is_ok()

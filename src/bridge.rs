@@ -2,7 +2,7 @@
 use rzsh_core::editor::{Host, ReadResult};
 use std::{
     cell::RefCell,
-    ffi::{c_char, c_int},
+    ffi::{CStr, c_char, c_int},
     panic::{AssertUnwindSafe, catch_unwind},
 };
 thread_local! {static RESULT:RefCell<Vec<u8>>=const{RefCell::new(Vec::new())};}
@@ -17,6 +17,42 @@ unsafe extern "C" {
     fn rzsh_host_word_may_expand(bytes: *const u8, len: usize, command: c_int) -> c_int;
 }
 struct Zsh;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rzsh_complete_query(
+    line: *const u8,
+    len: usize,
+    cursor: *const c_char,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let cursor = if cursor.is_null() {
+            len
+        } else {
+            let raw = unsafe { CStr::from_ptr(cursor) }.to_bytes();
+            let offset = std::str::from_utf8(raw)
+                .ok()
+                .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+                .and_then(|value| value.parse::<usize>().ok());
+            let Some(offset) = offset else {
+                eprintln!("rzsh-complete: cursor must be a nonnegative byte offset");
+                return 2;
+            };
+            offset
+        };
+        let line = unsafe { std::slice::from_raw_parts(line, len) };
+        match rzsh_core::editor::inspect_completion(&Zsh, line, cursor) {
+            Ok(report) => {
+                println!("{report}");
+                0
+            }
+            Err(error) => {
+                eprintln!("rzsh-complete: {error}");
+                1
+            }
+        }
+    }))
+    .unwrap_or(1)
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rzsh_report_probe(
     status: c_int,
