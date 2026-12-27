@@ -29,6 +29,11 @@ pub enum Value {
     RustcEmit,
     GrepBinaryFiles,
     GrepDirectories,
+    PytestImportMode,
+    PytestCapture,
+    CargoMessageFormat,
+    FindType,
+    RsyncFileList,
     Opaque,
     Configured,
 }
@@ -357,6 +362,55 @@ const OPTIONS: &[OptionSpec] = &[
         "Disable default features"
     ),
     spec!(b"cargo", &[], &["--help"], None, "Help"),
+    spec!(
+        b"cargo",
+        &["build", "check", "test", "run", "doc", "clippy"],
+        &["--message-format"],
+        Some(CargoMessageFormat),
+        "Compiler message format"
+    ),
+    spec!(
+        b"cargo",
+        &["test"],
+        &["--doc"],
+        None,
+        "Run documentation tests"
+    ),
+    spec!(
+        b"cargo",
+        &["test"],
+        &["--no-run"],
+        None,
+        "Build test binaries without running them"
+    ),
+    spec!(
+        b"cargo",
+        &["test"],
+        &["--no-fail-fast"],
+        None,
+        "Continue after a test binary fails"
+    ),
+    spec!(
+        b"cargo",
+        &["doc"],
+        &["--open"],
+        None,
+        "Open documentation after building it"
+    ),
+    spec!(
+        b"cargo",
+        &["doc"],
+        &["--document-private-items"],
+        None,
+        "Include private items in documentation"
+    ),
+    spec!(
+        b"cargo",
+        &["doc"],
+        &["--no-deps"],
+        None,
+        "Skip dependency documentation"
+    ),
     spec!(b"ssh", &[], &["-i"], Some(File), "Identity file"),
     spec!(b"ssh", &[], &["-F"], Some(File), "Configuration file"),
     spec!(b"ssh", &[], &["-J"], Some(Host), "Jump host"),
@@ -964,6 +1018,183 @@ const OPTIONS: &[OptionSpec] = &[
         None,
         "Show nonmatching lines"
     ),
+    spec!(
+        b"uv",
+        &[],
+        &["--directory", "--project"],
+        Some(Directory),
+        "Working or project directory"
+    ),
+    spec!(
+        b"uv",
+        &["add"],
+        &["-r", "--requirements"],
+        Some(File),
+        "Read dependencies from a requirements file"
+    ),
+    spec!(
+        b"uv",
+        &["run"],
+        &["--with-requirements"],
+        Some(File),
+        "Read extra dependencies from a requirements file"
+    ),
+    spec!(
+        b"uv",
+        &["run", "sync", "venv"],
+        &["-p", "--python"],
+        Some(Opaque),
+        "Select a Python interpreter"
+    ),
+    spec!(
+        b"uv",
+        &["venv"],
+        &["--seed"],
+        None,
+        "Install seed packages into the environment"
+    ),
+    spec!(
+        b"pytest",
+        &[],
+        &["--import-mode"],
+        Some(PytestImportMode),
+        "Test module import strategy"
+    ),
+    spec!(
+        b"pytest",
+        &[],
+        &["--capture"],
+        Some(PytestCapture),
+        "Output capture mode"
+    ),
+    spec!(b"pytest", &[], &["-c"], Some(File), "Configuration file"),
+    spec!(
+        b"pytest",
+        &[],
+        &["--junitxml", "--junit-xml"],
+        Some(File),
+        "JUnit XML report path"
+    ),
+    spec!(
+        b"pytest",
+        &[],
+        &["--rootdir", "--basetemp"],
+        Some(Directory),
+        "Test root or temporary directory"
+    ),
+    spec!(
+        b"pytest",
+        &[],
+        &["-k", "-m"],
+        Some(Opaque),
+        "Test selection expression"
+    ),
+    spec!(
+        b"pytest",
+        &[],
+        &["-q", "--quiet"],
+        None,
+        "Reduce test output"
+    ),
+    spec!(
+        b"find",
+        &[],
+        &["-type"],
+        Some(FindType),
+        "Match a file type"
+    ),
+    spec!(
+        b"find",
+        &[],
+        &["-newer"],
+        Some(File),
+        "Compare modification time with a file"
+    ),
+    spec!(
+        b"find",
+        &[],
+        &["-name", "-iname", "-path", "-ipath"],
+        Some(Opaque),
+        "Match a name or path pattern"
+    ),
+    spec!(b"find", &[], &["-print"], None, "Print matched paths"),
+    spec!(
+        b"find",
+        &[],
+        &["-print0"],
+        None,
+        "Print NUL-terminated paths"
+    ),
+    spec!(
+        b"find",
+        &[],
+        &["-exec", "-execdir", "-ok", "-okdir"],
+        None,
+        "Run a command for each match"
+    ),
+    spec!(
+        b"find",
+        &[],
+        &["-H", "-L", "-P"],
+        None,
+        "Control symbolic link traversal"
+    ),
+    spec!(
+        b"rsync",
+        &[],
+        &["--files-from"],
+        Some(RsyncFileList),
+        "Read the source file list"
+    ),
+    spec!(
+        b"rsync",
+        &[],
+        &["--include-from", "--exclude-from"],
+        Some(File),
+        "Read transfer patterns from a file"
+    ),
+    spec!(
+        b"rsync",
+        &[],
+        &["--backup-dir", "--partial-dir", "-T", "--temp-dir"],
+        Some(Directory),
+        "Transfer directory"
+    ),
+    spec!(
+        b"rsync",
+        &[],
+        &["-f", "--filter", "--include", "--exclude"],
+        Some(Opaque),
+        "Transfer filter"
+    ),
+    spec!(
+        b"rsync",
+        &[],
+        &["-e", "--rsh"],
+        Some(Opaque),
+        "Remote shell command"
+    ),
+    spec!(
+        b"rsync",
+        &[],
+        &["-a", "--archive"],
+        None,
+        "Preserve common file attributes"
+    ),
+    spec!(
+        b"rsync",
+        &[],
+        &["-n", "--dry-run"],
+        None,
+        "Preview changes without transferring"
+    ),
+    spec!(
+        b"rsync",
+        &[],
+        &["-r", "--recursive"],
+        None,
+        "Recurse into directories"
+    ),
 ];
 
 fn is_python(command: &[u8]) -> bool {
@@ -1333,7 +1564,6 @@ pub fn context(r: &Request) -> Context {
                         .iter()
                         .all(|b| b.is_ascii_alphanumeric() || *b == b'_'))
         })
-        || prior.iter().any(|t| t.dynamic)
         || full.is_some_and(|t| t.dynamic && t.end > cursor);
     let mut words: Vec<_> = prior.iter().map(|t| t.value.clone()).collect();
     let (offset, wrappers) = unwrap(&words).unwrap_or_else(|| {
@@ -1341,6 +1571,11 @@ pub fn context(r: &Request) -> Context {
         (0, vec![])
     });
     words.drain(..offset);
+    let find = words.first().is_some_and(|word| word == b"find");
+    unsafe_context |= prior.iter().any(|token| {
+        // find's bare {} argument is a literal placeholder in Zsh.
+        token.dynamic && !(find && &r.line[token.start..token.end] == b"{}")
+    });
     let redirection = ts
         .last()
         .is_some_and(|t| t.kind == 3 && t.value.first().is_some_and(|b| b"<>".contains(b)))
@@ -1375,8 +1610,15 @@ pub fn context(r: &Request) -> Context {
     let cmd = c.words.first().map(Vec::as_slice).unwrap_or(b"");
     let python = is_python(cmd);
     let mut pending: Option<(Vec<u8>, Option<Value>)> = None;
+    let mut find_exec_arg: Option<&[u8]> = None;
     for word in c.words.iter().skip(1) {
-        if let Some((name, role)) = pending.take() {
+        if let Some(previous) = find_exec_arg {
+            find_exec_arg = if word == b";" || (word == b"+" && previous == b"{}") {
+                None
+            } else {
+                Some(word)
+            };
+        } else if let Some((name, role)) = pending.take() {
             let sub = c.positionals.first().map(Vec::as_slice).unwrap_or(b"");
             if role.is_none()
                 && let Some(second) = second_option_value(cmd, sub, &name)
@@ -1388,6 +1630,10 @@ pub fn context(r: &Request) -> Context {
         } else if !c.options_ended && (word == b"--" || (python && word == b"-")) {
             c.options_ended = true;
         } else if !c.options_ended && word.starts_with(b"-") {
+            if find && matches!(word.as_slice(), b"-exec" | b"-execdir" | b"-ok" | b"-okdir") {
+                find_exec_arg = Some(b"");
+                continue;
+            }
             if let Some((name, inline)) = option_in_word(r, &c, word) {
                 if let Some(value) = inline {
                     c.options_ended |= python && matches!(name.as_slice(), b"-c" | b"-m");
@@ -1399,8 +1645,16 @@ pub fn context(r: &Request) -> Context {
         } else {
             c.positionals.push(word.clone());
             c.options_ended |= python;
+            if cmd == b"uv" {
+                c.options_ended |= match c.positionals.as_slice() {
+                    [command, _, ..] if command == b"run" => true,
+                    [group, command, _, ..] => group == b"tool" && command == b"run",
+                    _ => false,
+                };
+            }
         }
     }
+    c.options_ended |= find_exec_arg.is_some();
     let sub = c.positionals.first().map(Vec::as_slice).unwrap_or(b"");
     if let Some((name, role)) = pending {
         c.value = role.or_else(|| option_role(r, &c, &name, false));

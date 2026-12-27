@@ -766,6 +766,12 @@ fn local_candidates(r: &Request, c: &Context) -> Vec<Candidate> {
     let cwd = path(&r.cwd);
     let mut entries = literal_entries(r, c);
     let path_rules = path_rules(r, c);
+    let rsync_remote = c.words.first().is_some_and(|word| word == b"rsync")
+        && matches!(c.value, None | Some(Value::RsyncFileList))
+        && c.prefix
+            .split(|&byte| byte == b'/')
+            .next()
+            .is_some_and(|host| host.contains(&b':'));
     if c.command && !c.prefix.starts_with(b"$") {
         for name in &r.commands {
             entries.push((name.clone(), "shell command".into(), "command"));
@@ -799,12 +805,13 @@ fn local_candidates(r: &Request, c: &Context) -> Vec<Candidate> {
             n.extend(name);
             entries.push((n, "shell variable".into(), "variable"));
         }
-    } else if c.value.is_none()
-        || !path_rules.is_empty()
-        || matches!(
-            c.value,
-            Some(Value::File | Value::Directory | Value::NpmWorkspace)
-        )
+    } else if !rsync_remote
+        && (c.value.is_none()
+            || !path_rules.is_empty()
+            || matches!(
+                c.value,
+                Some(Value::File | Value::Directory | Value::NpmWorkspace | Value::RsyncFileList)
+            ))
     {
         let expanded = if c.prefix.starts_with(b"~/") && expand_home(c) {
             let mut p = r.home.clone();
@@ -944,6 +951,43 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
     };
     if let Some(value) = c.value {
         match value {
+            Value::PytestImportMode => add(
+                &[
+                    ("append", "Append test directories to sys.path"),
+                    ("importlib", "Import tests without changing sys.path"),
+                    ("prepend", "Prepend test directories to sys.path"),
+                ],
+                "value",
+            ),
+            Value::PytestCapture => add(
+                &[
+                    ("fd", "Capture process file descriptors"),
+                    ("no", "Leave output uncaptured"),
+                    ("sys", "Capture Python streams"),
+                    ("tee-sys", "Capture and display Python streams"),
+                ],
+                "value",
+            ),
+            Value::CargoMessageFormat => add(
+                &[
+                    ("human", "Human-readable diagnostics"),
+                    ("json", "JSON diagnostics and build events"),
+                    ("short", "Short diagnostics"),
+                ],
+                "value",
+            ),
+            Value::FindType => add(
+                &[
+                    ("b", "Block device"),
+                    ("c", "Character device"),
+                    ("d", "Directory"),
+                    ("f", "Regular file"),
+                    ("l", "Symbolic link"),
+                    ("p", "Named pipe"),
+                    ("s", "Socket"),
+                ],
+                "value",
+            ),
             Value::PythonModule => add(
                 &[
                     ("compileall", "Compile Python source files"),
@@ -1106,6 +1150,46 @@ fn provider_candidates(r: &Request, c: &Context, discovery: &mut Discovery) -> V
             .first()
             .map_or("", |s| std::str::from_utf8(s).unwrap_or(""));
         match command {
+            "uv" => {
+                let commands: &[(&str, &str)] = match c.positionals.as_slice() {
+                    [] => &[
+                        ("add", "Add project dependencies"),
+                        ("init", "Create a project"),
+                        ("lock", "Resolve project dependencies"),
+                        ("pip", "Manage packages with pip-compatible commands"),
+                        ("python", "Manage Python installations"),
+                        ("remove", "Remove project dependencies"),
+                        ("run", "Run a command in the project"),
+                        ("sync", "Synchronize the project environment"),
+                        ("tool", "Run or manage Python tools"),
+                        ("venv", "Create a virtual environment"),
+                    ],
+                    [group] if group == b"pip" => &[
+                        ("check", "Check installed dependencies"),
+                        ("compile", "Resolve a requirements file"),
+                        ("install", "Install packages into an environment"),
+                        ("list", "List installed packages"),
+                        ("sync", "Match an environment to requirements"),
+                        ("uninstall", "Uninstall packages"),
+                    ],
+                    [group] if group == b"python" => &[
+                        ("find", "Locate a Python interpreter"),
+                        ("install", "Install a Python interpreter"),
+                        ("list", "List Python installations and downloads"),
+                        ("pin", "Choose a Python version for a project"),
+                        ("uninstall", "Remove a Python installation"),
+                    ],
+                    [group] if group == b"tool" => &[
+                        ("install", "Install a Python tool"),
+                        ("list", "List installed tools"),
+                        ("run", "Run a Python tool"),
+                        ("uninstall", "Remove a Python tool"),
+                        ("upgrade", "Upgrade an installed tool"),
+                    ],
+                    _ => &[],
+                };
+                add(commands, "option");
+            }
             "kubectl" => match c.positionals.as_slice() {
                 [] => add(
                     &[

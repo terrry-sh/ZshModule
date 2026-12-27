@@ -72,6 +72,10 @@ The Python, rustc, and grep slices use
 [Fish 4.3.0's completion definitions](https://github.com/fish-shell/fish-shell/tree/4.3.0/share/completions)
 as behavioral references, with native options and local paths and no Fish
 runtime dependency.
+uv and pytest cover Python project commands and test options; Cargo adds
+test/doc flags and message formats; find and rsync add predicate, file-list,
+and local-path completion. Find defers to ordinary completion inside `-exec`,
+and rsync performs no remote discovery.
 An offline roff fixture experiment extracts flag-only declarations into
 reviewable TOML. A real Zsh PTY verifies insertion from the generated rules.
 Previewing the local macOS `DESCRIPTION` sections yielded 8 flag spellings
@@ -84,22 +88,14 @@ using generated rules.
 |---|---|
 | Definition coverage | Broaden common command families and measure manual-page extraction coverage against installed tools. |
 
-Next command families to evaluate, prioritized for Python, Rust, and common
-shell utilities:
-
-| Command | First useful completion |
-|---|---|
-| `uv` | Project, tool, and Python subcommands; environment and requirements-file paths. |
-| `pytest` | Test paths, import modes, and output destinations. |
-| `cargo` | More test, documentation, and manifest flag coverage. |
-| `find` | Predicate values, starting paths, and the boundary before `-exec` commands. |
-| `rsync` | Local source and destination paths, plus filter-file and file-list options. |
-
 On 2026-12-27, `bash scripts/integration.sh` ran against the combined release
 build through the tar completion slice: 252 passed and one APFS raw-filename
 test was skipped (253 total, 244.859 seconds). This includes the real Zsh PTY
 checks for exact argument insertion. The local log is
 `target/combined-parity-integration.log`.
+The release build for `24ac85c`, through Python, rustc, and grep completion,
+passed 255 integration tests with the same APFS skip (256 total, 234.814
+seconds) before it was fast-forwarded to `main`.
 
 Development validation on 2026-09-14: optimized build, formatting, Clippy and the
 full existing Rust test suite pass. The full integration run contains 71 cases:

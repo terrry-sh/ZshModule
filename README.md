@@ -162,7 +162,8 @@ disabled_completion_providers = ["brew", "ssh"]
 ```
 
 IDs are `git`, `cargo`, `rustup`, `brew`, `ssh`, `docker`, `npm`, `make`, `cmake`,
-`rg`, `go`, `curl`, `tar`, `jq`, `kubectl`, `python` (also `python3`), `rustc`, `grep`
+`rg`, `go`, `curl`, `tar`, `jq`, `kubectl`, `python` (also `python3`), `rustc`, `grep`,
+`uv`, `pytest`, `find`, `rsync`
 (all enabled by default).
 This applies to completion and provider suggestions, not Git prompt status or
 commands you execute. Shell/files remain available under the existing context

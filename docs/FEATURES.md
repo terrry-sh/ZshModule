@@ -357,6 +357,21 @@ with `disabled_completion_providers = ["kubectl"]`.
 These providers do not invoke the commands during completion. The shared
 disable ID for `python` and `python3` is `python`.
 
+### uv, pytest, Cargo, find, and rsync completion
+
+- `uv` offers project commands, `pip`/`python`/`tool` subcommands and paths for
+  project directories and requirements files. `uv run` leaves the executed
+  program's arguments to ordinary completion.
+- `pytest` offers import and capture modes, configuration and report paths,
+  and root and temporary directories. Selection expressions stay free-form.
+- Cargo recognizes compiler message formats and offers flags scoped to `test`
+  or `doc`, such as `--no-run` and `--document-private-items`.
+- `find` offers file types for `-type` and reference paths for `-newer`.
+  Find-specific suggestions pause inside `-exec` and related commands and
+  resume after an escaped `;` or `{}` followed by `+`.
+- `rsync` offers local paths for operands, file lists, pattern files, and
+  directory options. Remote operands do not invoke rsync or SSH.
+
 ### Dynamic completion helpers
 
 To opt in, add a `discover` rule to your `config.toml`. It can supply
@@ -435,7 +450,8 @@ disabled_completion_providers = ["brew", "ssh"]
 
 The default `[]` enables all built-ins. IDs are case-sensitive `git`,
 `cargo`, `rustup`, `brew`, `ssh`, `docker`, `npm`, `make`, `cmake`, `rg`, `go`,
-`curl`, `tar`, `jq`, `kubectl`, `python`, `rustc`, `grep`;
+`curl`, `tar`, `jq`, `kubectl`, `python`, `rustc`, `grep`, `uv`, `pytest`,
+`find`, `rsync`;
 unknown IDs, duplicates and non-array/non-string
 values are rejected. `rzsh-config show` includes the canonical policy and
 `rzsh-config help` lists each provider's effective state, including the global

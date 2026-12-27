@@ -22,10 +22,14 @@ pub enum Provider {
     Python,
     Rustc,
     Grep,
+    Uv,
+    Pytest,
+    Find,
+    Rsync,
 }
 
 impl Provider {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 22] = [
         Self::Git,
         Self::Cargo,
         Self::Rustup,
@@ -44,6 +48,10 @@ impl Provider {
         Self::Python,
         Self::Rustc,
         Self::Grep,
+        Self::Uv,
+        Self::Pytest,
+        Self::Find,
+        Self::Rsync,
     ];
 
     pub fn name(self) -> &'static str {
@@ -66,6 +74,10 @@ impl Provider {
             Self::Python => "python",
             Self::Rustc => "rustc",
             Self::Grep => "grep",
+            Self::Uv => "uv",
+            Self::Pytest => "pytest",
+            Self::Find => "find",
+            Self::Rsync => "rsync",
         }
     }
 

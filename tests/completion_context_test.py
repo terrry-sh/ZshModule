@@ -1293,6 +1293,61 @@ esac''')
         }))
         self.assertEqual(self.names(cases[0][0]), [])
 
+    def test_uv_pytest_cargo_find_and_rsync_complete_exact_arguments(self):
+        for name in ('requirements dev.txt', 'pytest settings.ini', 'reference file', 'host:files'):
+            (self.root / name).touch()
+        self.assertEqual(self.names(b'uv tool up'), ['upgrade'])
+        self.assertEqual(self.names(b'uv add -r req'), ['requirements dev.txt'])
+        self.assertEqual(self.names(b'uv run python --with-req'), [])
+        self.assertEqual(self.names(b'pytest -c pyt'), ['pytest settings.ini'])
+        self.assertEqual(self.names(b'pytest --capture te'), ['tee-sys'])
+        self.assertEqual(self.names(b'cargo doc --document-pri'), ['--document-private-items'])
+        self.assertEqual(self.names(b'cargo build --document-pri'), [])
+        self.assertEqual(self.names(b'cargo test --no-fail'), ['--no-fail-fast'])
+        self.assertEqual(self.names(b'find . -newer ref'), ['reference file'])
+        self.assertEqual(self.names(b'find . -exec print -type f'), [])
+        self.assertEqual(self.names(br'find . -exec print {} \; -type f'), ['f'])
+        self.assertEqual(self.names(b"find . -exec print '{}' + -type f"), ['f'])
+        self.assertEqual(self.names(b'rsync host:fi'), [])
+        self.assertEqual(self.names(b'rsync --files-from=host:fi'), [])
+        self.assertEqual(self.names(b'rsync ./host:fi'), ['./host:files'])
+
+        argv = self.root / 'tool-argv'
+        cases = [
+            ('uv', 'uv add -r req', "uv add -r 'requirements dev.txt'", ' --no-sync',
+             'requirements dev.txt', b'add\0-r\0requirements dev.txt\0--no-sync\0'),
+            ('pytest', 'pytest --import-mode=imp', 'pytest --import-mode=importlib', " 'test dir'",
+             'importlib', b'--import-mode=importlib\0test dir\0'),
+            ('cargo', 'cargo test --message-format=js', 'cargo test --message-format=json', ' --no-run',
+             'json', b'test\0--message-format=json\0--no-run\0'),
+            ('find', 'find . -type f', 'find . -type f', ' -print0',
+             'f', b'.\0-type\0f\0-print0\0'),
+            ('rsync', 'rsync --files-from=tra', "rsync '--files-from=transfer list'", " './source dir/' dest/",
+             'transfer list', b'--files-from=transfer list\0./source dir/\0dest/\0'),
+        ]
+        for tool, *_ in cases:
+            self.fake(tool, f"printf '%s\\0' \"$@\" > {shlex.quote(str(argv))}")
+        with Session(self.id(), columns=100, env_override={'PATH': self.env['PATH']}) as shell:
+            (shell.cwd / 'requirements dev.txt').touch()
+            (shell.cwd / 'transfer list').touch()
+            for tool, prefix, completed, suffix, label, expected in cases:
+                with self.subTest(tool=tool):
+                    draft = prefix + 'OLD' + suffix
+                    shell.type(draft)
+                    shell.send(b'\x1b[D' * (len(draft) - len(prefix)))
+                    shell.expect_input(draft, cursor_column=2 + len(prefix))
+                    shell.press('Tab')
+                    shell.expect_screen(
+                        lambda screen: any(row.startswith(f'> {label}  ') for row in screen.display),
+                        f'{tool} completion selected',
+                    )
+                    self.assertFalse(argv.exists())
+                    shell.press('Enter')
+                    shell.expect_input(completed + suffix, cursor_column=2 + len(completed))
+                    self.assertEqual(shell.submit().status, 0)
+                    self.assertEqual(argv.read_bytes(), expected)
+                    argv.unlink()
+
     def test_python_rustc_and_grep_complete_exact_arguments_without_running_tools(self):
         (self.root / 'patterns list').touch()
         (self.root / 'build directory').mkdir()

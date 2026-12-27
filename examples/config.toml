@@ -7,7 +7,7 @@ highlighting = true
 completions = true
 completion_auto_insert = false # Insert a sole match or extend a shared prefix on Tab
 # Built-in IDs: git, cargo, rustup, brew, ssh, docker, npm, make, cmake, rg, go,
-# curl, tar, jq, kubectl, python, rustc, grep.
+# curl, tar, jq, kubectl, python, rustc, grep, uv, pytest, find, rsync.
 # Applies to Tab and provider suggestions, not Git prompt discovery.
 disabled_completion_providers = []
 history_match = "substring" # substring or fuzzy; Alt-F toggles inside history
