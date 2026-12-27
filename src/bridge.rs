@@ -1,5 +1,9 @@
 //! All unsafe operations are isolated at the explicit, version-pinned Zsh ABI.
-use rzsh_core::editor::{Host, ReadResult};
+use rzsh_core::{
+    diagnostics::Inspection,
+    editor::ReadResult,
+    shell::{Host, Value},
+};
 use std::{
     cell::RefCell,
     ffi::{CStr, c_char, c_int},
@@ -8,10 +12,14 @@ use std::{
 thread_local! {static RESULT:RefCell<Vec<u8>>=const{RefCell::new(Vec::new())};}
 unsafe extern "C" {
     fn rzsh_host_line(bytes: *const u8, len: usize, cursor: usize);
-    fn rzsh_host_probe(bytes: *const u8, len: usize) -> c_int;
+    fn rzsh_host_probe(
+        bytes: *const u8,
+        len: usize,
+        line: *mut usize,
+        message: *mut *mut c_char,
+    ) -> c_int;
     fn rzsh_host_events() -> c_int;
     fn rzsh_host_history() -> u64;
-    fn rzsh_host_diagnostic(start: *mut usize, end: *mut usize, out: *mut u8, cap: usize) -> usize;
     fn rzsh_host_value(key: c_int, index: c_int, out: *mut u8, cap: usize) -> usize;
     fn rzsh_host_command_may_resolve(bytes: *const u8, len: usize) -> c_int;
     fn rzsh_host_word_may_expand(bytes: *const u8, len: usize, command: c_int) -> c_int;
@@ -54,19 +62,30 @@ pub unsafe extern "C" fn rzsh_complete_query(
     .unwrap_or(1)
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rzsh_report_probe(
-    status: c_int,
-    start: usize,
-    end: usize,
-    message: *const u8,
-    len: usize,
-) -> c_int {
+pub unsafe extern "C" fn rzsh_report_probe(bytes: *const u8, len: usize, json: c_int) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        let message = unsafe { std::slice::from_raw_parts(message, len) };
-        println!(
-            "{}",
-            rzsh_core::diagnostics::probe_json(status, start, end, message)
-        );
+        let input = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let report = Zsh.inspect(input);
+        if json != 0 {
+            println!(
+                "{}",
+                rzsh_core::diagnostics::probe_json(
+                    report.status,
+                    report.range.start,
+                    report.range.end,
+                    &report.message
+                )
+            );
+        } else {
+            println!(
+                "{}",
+                match report.status {
+                    0 => "complete",
+                    1 => "incomplete",
+                    _ => "invalid",
+                }
+            );
+        }
         0
     }))
     .unwrap_or(1)
@@ -78,20 +97,20 @@ impl Host for Zsh {
     fn command_may_resolve(&self, name: &[u8]) -> bool {
         unsafe { rzsh_host_command_may_resolve(name.as_ptr(), name.len()) != 0 }
     }
-    fn inspect(&self, bytes: &[u8]) -> rzsh_core::diagnostics::Inspection {
-        let status = self.probe(bytes);
-        let (mut start, mut end) = (0, 0);
-        let message = unsafe {
-            let n = rzsh_host_diagnostic(&mut start, &mut end, std::ptr::null_mut(), 0);
-            let mut message = vec![0; n];
-            rzsh_host_diagnostic(&mut start, &mut end, message.as_mut_ptr(), n);
-            message
+    fn inspect(&self, bytes: &[u8]) -> Inspection {
+        let (mut line, mut raw) = (1, std::ptr::null_mut());
+        let status = unsafe { rzsh_host_probe(bytes.as_ptr(), bytes.len(), &mut line, &mut raw) };
+        // open_memstream transfers its allocation to us after fclose.
+        let message = if raw.is_null() {
+            Vec::new()
+        } else {
+            unsafe {
+                let copy = CStr::from_ptr(raw).to_bytes().to_vec();
+                libc::free(raw.cast());
+                copy
+            }
         };
-        rzsh_core::diagnostics::Inspection {
-            status,
-            range: start.min(bytes.len())..end.min(bytes.len()),
-            message,
-        }
+        Inspection::from_parser(bytes, status, line, message)
     }
     fn refresh_history(&self) -> u64 {
         unsafe { rzsh_host_history() }
@@ -99,13 +118,11 @@ impl Host for Zsh {
     fn line(&self, b: &[u8], c: usize) {
         unsafe { rzsh_host_line(b.as_ptr(), b.len(), c) }
     }
-    fn probe(&self, b: &[u8]) -> i32 {
-        unsafe { rzsh_host_probe(b.as_ptr(), b.len()) }
-    }
     fn events(&self) -> i32 {
         unsafe { rzsh_host_events() }
     }
-    fn value(&self, key: i32, index: i32) -> Vec<u8> {
+    fn value(&self, key: Value, index: i32) -> Vec<u8> {
+        let key = key as i32;
         unsafe {
             let n = rzsh_host_value(key, index, std::ptr::null_mut(), 0);
             let mut b = vec![0; n];

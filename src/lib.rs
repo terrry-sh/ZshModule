@@ -2,3 +2,6 @@
 
 #[cfg(not(test))]
 mod bridge;
+mod spelling;
+mod startup;
+mod worker;

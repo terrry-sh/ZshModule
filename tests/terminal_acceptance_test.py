@@ -281,7 +281,7 @@ class ManagedTerminalAcceptance(unittest.TestCase):
         self.assertEqual((identity['kind'], identity['bundle_id']), ('managed', self.id_a))
         self.assertEqual(identity['home'], str(run / 'home'))
         self.assertEqual(identity['config_dir'], str(run / 'config/rzsh'))
-        self.assertEqual(identity['worker'], str(Path(identity['root']) / 'libexec/rzsh-worker'))
+        self.assertEqual(identity['worker'], str(Path(identity['root']) / 'libexec/zsh'))
         self.assertEqual(read_json(run / 'bundle-manifest.json')['bundle_id'], self.id_a)
         self.assertEqual(read_json(run / 'process.json')['launcher'], str(self.public))
         self.select_b()  # Running A must remain identified as A after selection changes.

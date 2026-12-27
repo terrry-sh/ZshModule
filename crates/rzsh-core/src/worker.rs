@@ -28,9 +28,7 @@ impl Client {
         Ok(())
     }
     fn start(&mut self) -> io::Result<()> {
-        let path = std::env::var_os("RZSH_WORKER")
-            .ok_or_else(|| io::Error::other("RZSH_WORKER is unset"))?;
-        let child = Command::new(path)
+        let child = worker_command()?
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -248,6 +246,16 @@ impl Client {
             return Some(response);
         }
     }
+}
+
+pub fn worker_command() -> io::Result<Command> {
+    let exe = std::env::current_exe()?;
+    if let Some(path) = std::env::var_os("RZSH_WORKER").filter(|s| !s.is_empty() && *s != exe) {
+        return Ok(Command::new(path));
+    }
+    let mut cmd = Command::new(exe);
+    cmd.arg("--internal-worker");
+    Ok(cmd)
 }
 impl Drop for Client {
     fn drop(&mut self) {

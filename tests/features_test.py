@@ -14,8 +14,7 @@ def module(script, directory):
     env = dict(os.environ, RZSH_CONFIG_DIR=str(directory))
     return subprocess.run(
         [str(ROOT / 'target/zsh-dev'), '-fc',
-         'module_path=("$1" $module_path); zmodload rzsh/editor; ' + script,
-         'test', str(ROOT / 'target/modules')],
+         'module_path=(); zmodload rzsh/editor; ' + script, 'test'],
         env=env, capture_output=True, timeout=10)
 
 

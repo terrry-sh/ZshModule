@@ -2,6 +2,7 @@ use crate::{
     buffer::Buffer,
     config,
     protocol::{Candidate, Request},
+    shell::{Host, Value},
     syntax,
     terminal::{Frame, Key, Renderer, Terminal, visible},
     worker::Client,
@@ -13,16 +14,6 @@ use std::{
     process::Command,
     time::{Duration, Instant},
 };
-pub trait Host {
-    fn command_may_resolve(&self, name: &[u8]) -> bool;
-    fn word_may_expand(&self, word: &[u8], command: bool) -> bool;
-    fn probe(&self, bytes: &[u8]) -> i32;
-    fn refresh_history(&self) -> u64;
-    fn inspect(&self, bytes: &[u8]) -> crate::diagnostics::Inspection;
-    fn line(&self, bytes: &[u8], cursor: usize);
-    fn events(&self) -> i32;
-    fn value(&self, key: i32, index: i32) -> Vec<u8>;
-}
 pub enum ReadResult {
     Accepted(Vec<u8>),
     Cancel,
@@ -66,7 +57,7 @@ fn external(t: &Terminal, b: &mut Buffer) {
         let _ = fs::remove_file(path);
     }
 }
-fn names(host: &impl Host, key: i32) -> Vec<Vec<u8>> {
+fn names(host: &impl Host, key: Value) -> Vec<Vec<u8>> {
     let mut out = vec![];
     for i in 0..4096 {
         let v = host.value(key, i);
@@ -88,11 +79,11 @@ struct CompletionContext {
 impl CompletionContext {
     fn snapshot(host: &impl Host) -> Self {
         Self {
-            cwd: host.value(0, 0),
-            home: host.value(1, 0),
+            cwd: host.value(Value::Cwd, 0),
+            home: host.value(Value::Home, 0),
             path: std::env::var_os("PATH").map_or_else(Vec::new, |path| path.as_bytes().to_vec()),
-            commands: names(host, 5),
-            variables: names(host, 6),
+            commands: names(host, Value::Commands),
+            variables: names(host, Value::Variables),
         }
     }
 
@@ -180,7 +171,7 @@ pub fn inspect_completion(host: &impl Host, line: &[u8], cursor: usize) -> Resul
 
 fn command_path(host: &impl Host) -> Option<Vec<u8>> {
     let mut path = Vec::new();
-    for key in [7, 8] {
+    for key in [Value::Path, Value::CdPath] {
         for index in 0..=64 {
             let entry = host.value(key, index);
             if entry.is_empty() {
@@ -197,7 +188,7 @@ fn command_path(host: &impl Host) -> Option<Vec<u8>> {
 }
 fn history_snapshot(host: &impl Host) -> Vec<Vec<u8>> {
     (0..10001)
-        .map(|i| host.value(2, i))
+        .map(|i| host.value(Value::History, i))
         .filter(|line| !line.is_empty())
         .collect()
 }
@@ -340,7 +331,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         crate::recent_directories::observe(cwd, cfg.record_directories);
     }
     let home = snapshot.home.as_slice();
-    let duration = String::from_utf8_lossy(&host.value(3, 0))
+    let duration = String::from_utf8_lossy(&host.value(Value::Duration, 0))
         .parse::<f64>()
         .unwrap_or(0.0);
     let mut worker = Client::default();
@@ -399,7 +390,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             "❯ ".into()
         }
     } else {
-        visible(&host.value(4, 0))
+        visible(&host.value(Value::ContextPrompt, 0))
     };
     loop {
         if inspection
@@ -617,7 +608,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                     version: crate::protocol::VERSION,
                     id,
                     kind: kind.into(),
-                    cwd: host.value(0, 0),
+                    cwd: host.value(Value::Cwd, 0),
                     line: b.bytes.clone(),
                     cursor: b.cursor,
                     commands: vec![],
@@ -1030,7 +1021,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 }
                 let mut check = b.bytes.clone();
                 check.push(b'\n');
-                if host.probe(&check) == 1 {
+                if host.inspect(&check).status == 1 {
                     b.insert(b"\n")
                 } else {
                     b.cursor = b.bytes.len();

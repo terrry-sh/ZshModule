@@ -12,9 +12,7 @@ resolver = "3"
 rzsh-core = { path = "crates/rzsh-core" }
 libc = "0.2"
 
-[[bin]]
-name = "rzsh-worker"
-path = "src/bin/worker.rs"
+serde_json = "1"
 
 [lib]
 name = "zsh_rust_module"

@@ -9,8 +9,6 @@ fi
 setopt SHARE_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE EXTENDED_HISTORY
 setopt AUTO_CD INTERACTIVE_COMMENTS
 unsetopt CORRECT CORRECT_ALL PROMPT_SP
-zmodload zsh/datetime
-zmodload rzsh/editor || return
 function _rzsh_preexec { typeset -gF _RZSH_STARTED=$EPOCHREALTIME }
 function _rzsh_precmd {
     local saved=$?

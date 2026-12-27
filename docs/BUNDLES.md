@@ -57,11 +57,7 @@ The test dependencies are for the harness, not for the runtime bundle.
 rzsh/
   bin/rzsh
   libexec/zsh
-  libexec/rzsh-worker
   libexec/bundle_runtime.py
-  lib/zsh/...
-  profile/.zshenv
-  profile/.zshrc
   share/config.toml
   share/licenses/...
   share/zsh/functions/       # intentionally empty
@@ -95,14 +91,10 @@ Elevated setuid/setgid execution is unsupported.
 /path/with\ spaces/rzsh/bin/rzsh -c 'print RESULT:$((6*7))'
 ```
 
-The macOS host discovers `lib/zsh` relative to the **actual executable** only in
-the explicit `libexec/zsh` layout, not through environment `MODULE_PATH`, which
-Zsh intentionally refuses to import. The native hook preserves that restriction,
-uses Zsh's internal byte encoding for Unicode paths, and is disabled for elevated
-executions. Ordinary development/system layouts retain the configured module path.
-Stock `-f` and noninteractive modes therefore do not depend on reading an rc file
-to locate modules. The public launcher runs the host with `argv[0] = zsh`;
-`argv[0] = rzsh` would incorrectly select Zsh's restricted-shell mode.
+The optional managed package wraps one native executable with manifest verification.
+Modules, worker mode and startup profile are linked into `libexec/zsh`. The
+wrapper selects `rzsh` mode; native startup handles Zsh's restricted-name rule.
+The standalone `target/release/rzsh` needs no Python wrapper or manifest.
 
 The runtime pins its matching worker and refuses foreign `RZSH_WORKER` overrides.
 Normal RZSH/XDG config/state-directory overrides remain available. It uses the

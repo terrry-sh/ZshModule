@@ -3,10 +3,12 @@
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
 from support.legacy import ROOT, Shell
+from support.session import Session
 
 
 class Lifecycle(unittest.TestCase):
@@ -34,6 +36,27 @@ class Lifecycle(unittest.TestCase):
         self.assertIn(b'zsh/zle', result.stdout)
         self.assertNotIn(b'rzsh/editor', result.stdout)
 
+    def test_relocated_single_file_interactive_and_worker(self):
+        directory = self.root / 'standalone shell 界'
+        directory.mkdir()
+        exe = directory / 'rzsh'
+        shutil.copy2(ROOT/'target/bin/rzsh', exe)
+        with Session(self.id(), launcher=exe, config='suggestions=false\n') as shell:
+            shell.check_result(shell.capture(
+                '[[ ! -o restricted && $#module_path == 0 ]] && '
+                'zmodload -e rzsh/editor zsh/datetime && print BUILTIN'),
+                stdout=b'BUILTIN\n', stderr=b'')
+            (shell.cwd/'relocated-file').touch()
+            shell.type('cat relocated-f')
+            shell.press('Tab')
+            shell.expect_screen(lambda s: any('relocated-file' in row for row in s.display),
+                                'self-spawned completion worker')
+            shell.press('Enter')
+            shell.expect_input('cat relocated-file ')
+            shell.check_result(shell.submit())
+            shell.exit()
+        self.assertEqual(list(directory.iterdir()), [exe])
+
     def test_editor_cannot_be_replaced_or_unloaded_mid_session(self):
         shell = Shell(self.root)
         try:
@@ -57,11 +80,12 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.run_cli('doctor').returncode, 1)
 
     def test_configure_prints_the_local_page_without_writing_settings(self):
+        self.env['XDG_CACHE_HOME'] = str(self.root/'cache')
         result = self.run_cli('configure', '--print-path')
         self.assertEqual(result.returncode, 0, result.stderr)
-        page = ROOT / 'examples/configure.html'
+        page = self.root / 'cache/rzsh/configure.html'
         self.assertEqual(result.stdout, os.fsencode(page) + b'\n')
-        self.assertTrue(page.is_file())
+        self.assertEqual(page.read_bytes(), (ROOT/'examples/configure.html').read_bytes())
         result = self.run_cli('configure', '--unknown')
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn(b'Usage: rzsh configure', result.stderr)

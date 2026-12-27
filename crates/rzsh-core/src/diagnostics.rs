@@ -4,6 +4,33 @@ pub struct Inspection {
     pub message: Vec<u8>,
 }
 impl Inspection {
+    pub fn from_parser(input: &[u8], status: i32, line: usize, mut message: Vec<u8>) -> Self {
+        // Alias expansion changes token lengths. Report the whole original
+        // byte line for syntax errors, and EOF for incomplete input.
+        let range = if status == 1 {
+            input.len()..input.len()
+        } else {
+            let start = input
+                .split_inclusive(|b| *b == b'\n')
+                .take(line.saturating_sub(1))
+                .map(<[u8]>::len)
+                .sum::<usize>();
+            let len = input[start..].iter().take_while(|&&b| b != b'\n').count();
+            start..start + len
+        };
+        if status != 0 && message.is_empty() {
+            message = if status == 1 {
+                b"incomplete input".to_vec()
+            } else {
+                b"invalid syntax".to_vec()
+            };
+        }
+        Self {
+            status,
+            range,
+            message,
+        }
+    }
     pub fn row(&self) -> String {
         if self.status == 0 {
             return "Syntax complete".into();

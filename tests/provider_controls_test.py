@@ -36,7 +36,7 @@ function TRAPUSR1 {
 PROXY = r'''
 import json, os, pathlib, struct, subprocess, sys
 events = pathlib.Path(sys.argv[2])
-worker = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+worker = subprocess.Popen([sys.argv[1], '--internal-worker'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 def event(**values):
     with events.open('a') as log: log.write(json.dumps(values) + '\n')
 while True:
@@ -217,7 +217,7 @@ class ProviderControls(unittest.TestCase):
                 else:
                     value['disabled_completion_providers'] = policy
                 data = json.dumps(value).encode()
-                result = subprocess.run([str(WORKER)], input=struct.pack('>I', len(data)) + data,
+                result = subprocess.run([str(WORKER), '--internal-worker'], input=struct.pack('>I', len(data)) + data,
                                         env=self.env, capture_output=True, timeout=3)
                 self.assertEqual(result.returncode, 0)
                 size = struct.unpack('>I', result.stdout[:4])[0]

@@ -1,11 +1,11 @@
 # rzsh: Zsh syntax, a Rust editor
 
-A development shell that keeps Zsh 5.9's parser, execution, history and job
-control, and replaces ZLE with a Rust module. It provides Fish-style editing,
+A single executable that keeps Zsh 5.9.3's parser, execution, history and job
+control, and links the Rust editor and native modules into the shell. It provides Fish-style editing,
 prompt presets, literal abbreviations, suggestions, lexical highlighting and
 a searchable completion menu. Apple Silicon macOS is the first validation target.
 
-This is an experimental development bundle. The implementation and remaining
+This is an experimental shell. The implementation and remaining
 acceptance gates are recorded in [the milestones](docs/MILESTONES.md); the
 architecture and compatibility decisions are in [the design](docs/DESIGN.md).
 Feature scope is in the [roadmap](docs/FEATURE_MILESTONES.md), with implemented
@@ -18,22 +18,28 @@ alongside the remaining release-validation work.
 For a copy-and-paste walkthrough from building to screenshots and visual review,
 see [Build, run and collect terminal acceptance](docs/BUILD_AND_ACCEPTANCE.md).
 
-Requires Rust/Cargo (edition 2024), Clang and the macOS SDK, Make, Git, Autoconf
-and tar. With Homebrew, `brew install autoconf` supplies Autoconf/autoheader.
+Requires Rust/Cargo (edition 2024), Clang and the macOS SDK, Make, Git, Python 3,
+Autoconf and tar. With Homebrew, `brew install autoconf just` supplies the build tools.
 Cargo dependencies are pinned in `Cargo.lock`.
 
 ```sh
 git submodule update --init --recursive
-bash scripts/build.sh
-./target/bin/rzsh doctor
-./target/bin/rzsh
+just build
+./target/debug/rzsh doctor
+just dev
+just release
+./target/release/rzsh --version
 ```
 
-For an optimized build, run `RZSH_BUILD_PROFILE=release bash scripts/build.sh`.
-The launcher, native module and worker always come from that selected build.
-All generated files stay under `target/`. Nothing is installed system-wide and
-no login shell is changed. Keep the repository at its built location, or rebuild
-after moving it. Linux support in the build script is unvalidated.
+Copy **`target/release/rzsh`** by itself to a compatible machine. The editor,
+worker mode, startup profile and example settings are embedded. `just deps`
+shows system libraries. `just modules` lists the configured native modules.
+`zmodload` activates built-ins only; there is no external module search.
+The upstream shell-function collection is not embedded. Linux is unvalidated.
+
+Without `just`, run `RZSH_BUILD_PROFILE=release bash scripts/build.sh`.
+`target/bin/rzsh` points to the most recent build. Nothing is installed.
+See [the build and upgrade guide](docs/STATIC_BUILD.md) for the Rust/C boundary.
 
 `./target/bin/rzsh --stock` starts the matching bundled Zsh with stock ZLE and
 `-f`. Rust mode uses an independent profile; it does not automatically load your
@@ -168,7 +174,7 @@ IDs are `git`, `cargo`, `rustup`, `brew`, `ssh`, `docker`, `npm`, `make`, `cmake
 This applies to completion and provider suggestions, not Git prompt status or
 commands you execute. Shell/files remain available under the existing context
 rules. `rzsh-config help` lists effective states; reload with `rzsh-config reload`.
-Module and worker now use protocol 3; rebuild them together.
+The worker is another process running the same executable with protocol 3.
 Add `[[completion_rules]]` for custom flags, option values and positional
 candidates. See the [rule format](docs/FEATURES.md#user-defined-completion-rules).
 
@@ -212,7 +218,9 @@ python3 scripts/bench.py --samples 30   # after a release build
 python3 scripts/bench.py --samples 30 --history-count 10000
 python3 scripts/bench.py --samples 30 --history-count 10000 --buffer-bytes 65536 --directory-count 5000
 target/test-venv/bin/python scripts/multiline_bench.py --samples 30
-python3 scripts/asan.py                 # targeted macOS C bridge check
+just asan                               # native AddressSanitizer parser tests
+just compare                            # differential checks against upstream
+just upstream                           # Zsh's own test scripts
 ```
 
 The suite checks Rust formatting/lints/unit tests, the original native module,
@@ -252,15 +260,14 @@ actual shell identity while keeping HOME/config/history isolated.
 
 | Location | Responsibility |
 |---|---|
-| `vendor/zsh/` | Upstream Zsh submodule pinned to `zsh-5.9` |
-| `patches/` | Editor/parse-only hooks and executable-relative packaged module discovery |
+| `vendor/zsh/` | Upstream Zsh submodule pinned to `zsh-5.9.3` |
+| `patches/` | Static linking, startup, editor/parse-only hooks and spelling adapter |
 | `native/editor.c` | Zsh allocation/metafication, module lifecycle, host callbacks |
 | `crates/rzsh-core/` | Buffer, terminal, editor, syntax context, config, providers |
-| `src/bridge.rs`, `src/bin/worker.rs` | Rust ABI boundary and separate worker executable |
+| `src/bridge.rs`, `src/worker.rs`, `src/startup.rs` | Rust ABI boundary, worker mode and CLI |
 | `profile/`, `scripts/`, `tests/` | Isolated startup, reproducible build and validation |
 
 `target/build-info.json` records the upstream revision, patch/build-script
 identity, Rust profile and worker protocol. The build archives the pinned
 submodule into `target/zsh/<identity>/` and applies local patches there; it does
 not modify upstream files. Uncommitted changes inside the submodule are ignored.
-Use a matching bundled executable and module, not the system Zsh ABI.

@@ -1,0 +1,24 @@
+--- a/configure.ac
++++ b/configure.ac
+@@ -2933,12 +2933,4 @@
+-      dynamic) if test x$dynamic != xno; then
+-		  result="name=$name modfile=$modfile link=dynamic\
+- auto=yes${load}$f"
+-	       else
+-		 result="name=$name modfile=$modfile link=no\
+- auto=yes load=no$f"
+-	       fi
+-	       ;;
+-      either) if test x$dynamic != xno; then
++      dynamic|either) if test x$dynamic != xno; then
+ 		result="name=$name modfile=$modfile link=dynamic\
+  auto=yes${load}$f"
+ 	      else
+--- a/Src/Makefile.in
++++ b/Src/Makefile.in
+@@ -83,3 +83,3 @@
+-zsh$(EXEEXT): $(@L@IBZSH) $(@L@STMP) $(MAIN_OBJS) zsh.export $(EXTRAZSHOBJS)
++zsh$(EXEEXT): $(@L@IBZSH) $(@L@STMP) $(MAIN_OBJS) zsh.export $(EXTRAZSHOBJS) $(RUST_LIB) $(RUST_LINK_STAMP)
+ 	rm -f $@
+-	$(@L@DRUNPATH) $(LINK) $(MAIN_OBJS) $(EXTRAZSHOBJS) $(@L@LIST) $(ZSH_@E@XPORT) $(@L@IBZSH) $(LIBS)
++	$(@L@DRUNPATH) $(LINK) $(MAIN_OBJS) $(EXTRAZSHOBJS) $(@L@LIST) $(ZSH_@E@XPORT) $(@L@IBZSH) $(RUST_LIB) $(RUST_NATIVE_LIBS) $(LIBS)

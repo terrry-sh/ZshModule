@@ -207,7 +207,7 @@ def shell_identity(run):
         canonical = json.dumps(manifest, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode()
         if identity != report['bundle_id'] or hashlib.sha256(canonical).hexdigest() != identity:
             raise AssertionError('Launched bundle identity differs from the prepared full bundle ID')
-        if actual['worker'] != str(Path(actual['root']) / 'libexec/rzsh-worker'):
+        if actual['worker'] != str(Path(actual['root']) / 'libexec/zsh'):
             raise AssertionError('Launched worker is not pinned to the recorded bundle')
         if actual['install_version']:
             if (actual['install_version'] != identity

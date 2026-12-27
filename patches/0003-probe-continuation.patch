@@ -1,7 +1,7 @@
 --- a/Src/lex.c
 +++ b/Src/lex.c
 @@ -725,8 +725,11 @@
-     switch (lexact1[STOUC(c)]) {
+     switch (lexact1[(unsigned char) c]) {
      case LX1_BKSLASH:
  	d = hgetc();
 -	if (d == '\n')

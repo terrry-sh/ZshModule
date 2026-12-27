@@ -15,11 +15,11 @@ class Build(unittest.TestCase):
         stamp = work/'.rust-link-profile'
         for changed in [archive, stamp]:
             with self.subTest(changed=changed.name):
-                result = subprocess.run(['make', '-n', '-W', str(changed), 'editor.so',
+                result = subprocess.run(['make', '-n', '-W', str(changed), 'zsh',
                                          'RUST_LIB='+str(archive), 'RUST_LINK_STAMP='+str(stamp)],
-                                        cwd=work/'Src/Rzsh', capture_output=True, text=True, timeout=5)
+                                        cwd=work/'Src', capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(' -o editor.so ', result.stdout)
+                self.assertIn(' -o zsh ', result.stdout)
 
 
 if __name__ == '__main__':

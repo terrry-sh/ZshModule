@@ -19,9 +19,9 @@ work, after all other selected milestones including packaging and rollback.
 Replacing ZLE
 means its widgets and plugins are outside the compatibility contract. Existing
 Zsh completion functions and prompt frameworks are also outside the initial
-contract. A separate launcher and configuration prevent accidental mixing of
+contract. An embedded startup profile and configuration prevent accidental mixing of
 those environments; stock ZLE remains available through an explicit fallback.
-The launcher never changes the user's account shell or existing startup files.
+The executable never changes the user's account shell or existing startup files.
 
 The first replacement is the ZLE module. Completion UI/provider logic is also
 implemented in Rust instead of loading Zsh's compctl/compsys stack. Other Zsh
@@ -55,12 +55,11 @@ returning through C. RAII restores terminal modes during normal returns and
 unwinding. Aborting panics and native memory corruption cannot be contained by
 that mechanism. No Rust worker thread survives into Zsh's fork paths.
 
-On macOS, the Rust editor module uses a two-level namespace with dynamic lookup
-for host symbols. Zsh's older flat-namespace linker mode can leave Rust's
-private symbols unresolved. Every build loads the editor module and checks its
-protocol and parser probe before publishing the launcher. The native link target
+The build links the Rust archive into Zsh with dynamic modules disabled.
+Every build checks the editor protocol and parser probe before publishing
+the executable. The native link target
 depends on the Rust archive and a profile stamp, so Rust-only edits and
-debug/release switches both relink the editor module.
+debug/release switches both relink the executable.
 
 Signals remain owned by Zsh. While Rust runs, native handlers queue signals;
 the editor explicitly returns to a C safe point to drain the queue and run traps.
@@ -227,7 +226,7 @@ History/settings can be redirected with XDG or RZSH directory overrides.
 `rzsh init` creates an example without overwriting it.
 
 The build uses upstream release commit
-`73d317384c9225e46d66444f93b46f0fbe7084ef`, a hash of patches/build script and
+`b028730f2476139d657ff4e329ff5c9a6f9781f7`, a hash of patches/build script and
 Cargo's lockfile. The native build snapshot is under target and the submodule
 stays pristine. Rust-source changes are tracked by Cargo, not encoded into the
 native snapshot directory name; the build ID is not a complete binary digest.
@@ -236,11 +235,8 @@ M8a's local packager uses M7.2's frozen-source/isolated-build flow rather than
 relabeling existing target outputs. The portable manifest binds complete source
 and toolchain/build provenance to all shipped file hashes/modes and system-library
 requirements. The bootstrap verifies consistency before launching matching
-components; it is not an authentication/signing mechanism. A macOS executable-
-relative module-path hook handles stock/noninteractive startup without importing
-environment MODULE_PATH or using build-directory paths. The hook is limited to
-the packaged libexec/zsh layout and disabled for elevated execution; native paths
-are metafied before entering Zsh parameters. See [local bundles](BUNDLES.md).
+components; it is not an authentication/signing mechanism. This optional packaging
+layer wraps the same single executable. See [local bundles](BUNDLES.md).
 No publication, account-shell change, installation or rollback is implied.
 
 Milestones are gated by evidence, particularly M1. The validation stack is Rust
@@ -255,7 +251,7 @@ ready. That interval cannot be replaced by an automated test pass.
 ## Upstream references
 
 The checked-out source is authoritative for this ABI:
-[Zsh 5.9 source](https://github.com/zsh-users/zsh/tree/73d317384c9225e46d66444f93b46f0fbe7084ef),
+[Zsh 5.9.3 source](https://github.com/zsh-users/zsh/tree/b028730f2476139d657ff4e329ff5c9a6f9781f7),
 `Src/init.c` editor dispatch, `Src/Zle/zle_main.c` entry contracts,
 `Src/input.c` line consumption, `Src/parse.c`/`Src/lex.c` parsing,
 `Src/hist.c` history/metafication, `Src/signals.h` signal queue discipline and

@@ -1,0 +1,56 @@
+--- a/Src/main.c
++++ b/Src/main.c
+@@ -89,6 +89,26 @@
++int rzsh_enabled;
+ /**/
+ int
+ main(int argc, char **argv)
+ {
++    extern int rzsh_start(int, char **);
++    int mode = rzsh_start(argc, argv);
++    if (mode >= 0)
++        return mode;
++    if (mode == -4) return zsh_main(argc, argv);
++    rzsh_enabled = mode != -2;
++    /* The name "rzsh" otherwise selects Zsh's restricted mode. */
++    argv[0] = strdup(argv[0][0] == '-' ? "-zsh" : "zsh");
++    if (mode == -2)
++        argv[1] = strdup("-f");
++    if (mode == -3) {
++        char **args = calloc(argc + 2, sizeof(char *));
++        if (!args) return 1;
++        args[0] = argv[0]; args[1] = strdup("-dfc");
++        args[2] = strdup("zmodload rzsh/editor && rzsh-complete \"$@\"");
++        args[3] = strdup("rzsh");
++        memcpy(args + 4, argv + 3, (argc - 3) * sizeof(char *));
++        return zsh_main(argc + 1, args);
++    }
+     return (zsh_main(argc, argv));
+ }
+--- a/Src/init.c
++++ b/Src/init.c
+@@ -32,2 +32,3 @@
+ #include "zshpaths.h"
+ #include "zshxmods.h"
++extern int rzsh_enabled;
+@@ -1050,1 +1050,1 @@
+-    module_path = mkarray(ztrdup(MODULE_DIR));
++    module_path = mkarray(NULL);
+@@ -1307,2 +1307,11 @@
+-    if (EMULATION(EMULATE_KSH|EMULATE_SH)) {
++    if (rzsh_enabled) {
++        extern const char *rzsh_profile(void);
++        opts[GLOBALRCS] = 0;
++        if (interact && isset(RCS) && unset(PRIVILEGED)) {
++            if (load_module("rzsh/editor", NULL, 0) == 1 ||
++                load_module("zsh/datetime", NULL, 0) == 1)
++                exit(1);
++            execstring(ztrdup(rzsh_profile()), 0, 0, "rzsh");
++        }
++    } else if (EMULATION(EMULATE_KSH|EMULATE_SH)) {
+ 	if (islogin)
+@@ -1541,3 +1541,4 @@
+     char *h;
+ 
++    if (rzsh_enabled) return;
+     queue_signals();

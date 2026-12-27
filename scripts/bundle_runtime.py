@@ -57,9 +57,7 @@ def verify(root):
             raise ValueError('component hash/size/mode mismatch: ' + name)
     if actual['directories'] != expected['directories']:
         raise ValueError('bundle directory inventory mismatch')
-    required = {'bin/rzsh', 'libexec/bundle_runtime.py', 'libexec/zsh', 'libexec/rzsh-worker',
-                'lib/zsh/rzsh/editor.so', 'lib/zsh/zsh/zle.so', 'lib/zsh/zsh/datetime.so',
-                'profile/.zshenv', 'profile/.zshrc', 'share/config.toml',
+    required = {'bin/rzsh', 'libexec/bundle_runtime.py', 'libexec/zsh', 'share/config.toml',
                 'share/licenses/NOTICE.txt', 'share/licenses/zsh/LICENCE'}
     if not required <= actual_files.keys():
         raise ValueError('manifest omits required runtime components')
@@ -83,14 +81,13 @@ def verify(root):
 
 def environment(root):
     env = dict(os.environ)
-    worker = str(root / 'libexec/rzsh-worker')
+    worker = str(root / 'libexec/zsh')
     if env.get('RZSH_WORKER') and Path(env['RZSH_WORKER']).resolve() != Path(worker):
         raise ValueError('RZSH_WORKER override would mix bundle components')
     home = Path(env['HOME'])
-    env.update(RZSH_ROOT=str(root), RZSH_EDITOR='rust', RZSH_WORKER=worker,
+    env.update(RZSH_ROOT=str(root), RZSH_WORKER=worker,
                PATH=str(root / 'bin') + os.pathsep + env.get('PATH', '/usr/bin:/bin'),
                FPATH=str(root / 'share/zsh/functions'),
-               ZDOTDIR=str(root / 'profile'),
                RZSH_CONFIG_DIR=env.get('RZSH_CONFIG_DIR') or str(Path(
                    env.get('XDG_CONFIG_HOME', home / '.config')) / 'rzsh'),
                RZSH_STATE_DIR=env.get('RZSH_STATE_DIR') or str(Path(
@@ -100,14 +97,14 @@ def environment(root):
 
 def doctor(root, manifest, env):
     checks = [dict(name='Bundle manifest', passed=True, detail=manifest['bundle_id'])]
-    host, worker = str(root / 'libexec/zsh'), str(root / 'libexec/rzsh-worker')
+    host = str(root / 'libexec/zsh')
     commands = [
         ('Bundled Zsh', [host, '-dfc', 'print -r -- $ZSH_VERSION'], None),
         ('Editor ABI and parse-only bridge', [host, '-dfc',
          'zmodload rzsh/editor || exit; rzsh-probe "print ok"'], 'complete'),
         ('Module protocol', [host, '-dfc', 'zmodload rzsh/editor || exit; rzsh-config protocol'], '3'),
-        ('Worker protocol', [worker, '--version'], 'rzsh-worker 0.1.0 protocol 3'),
-        ('Configuration', [worker, '--check-config'], None),
+        ('Worker protocol', [host, '--internal-worker', '--version'], 'rzsh-worker 0.1.0 protocol 3'),
+        ('Configuration', [host, '--internal-worker', '--check-config'], None),
         ('Stock ZLE', [host, '-dfc', 'zmodload zsh/zle && print STOCK_OK'], 'STOCK_OK'),
     ]
     for name, command, expected in commands:
@@ -186,12 +183,7 @@ def main():
             else:
                 print('Created ' + str(destination))
             return 0
-        if command == '--stock':
-            env.pop('RZSH_EDITOR', None)
-            args = ['-f'] + args[1:]
-        # Zsh treats an argv[0] beginning with "r" as restricted-shell mode.
-        # Keep the public launcher name rzsh, but never pass that host argv[0].
-        os.execve(str(root / 'libexec/zsh'), ['zsh'] + args, env)
+        os.execve(str(root / 'libexec/zsh'), ['rzsh'] + args, env)
     except (OSError, ValueError, KeyError, TypeError) as error:
         message = 'rzsh bundle: ' + str(error)
         if args and args[0] == 'doctor' and '--json' in args:

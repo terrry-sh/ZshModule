@@ -333,7 +333,7 @@ class Installation(unittest.TestCase):
     def test_corrupt_archive_payload_is_never_activated_and_is_explicitly_recoverable(self):
         self.cli('install', self.a)
         extracted = packaging.extract_archive(self.b, Path(self.area.name) / 'corrupt-fixture')
-        (extracted / 'libexec/rzsh-worker').write_bytes(b'not the manifested worker')
+        (extracted / 'libexec/zsh').write_bytes(b'not the manifested shell')
         archive = Path(self.area.name) / 'corrupt.tar.gz'
         packaging.archive_bundle(extracted, archive)
         self.cli('install', archive, fail='component hash/size/mode mismatch')
@@ -349,7 +349,7 @@ class Installation(unittest.TestCase):
             old.check_result(result)
             lines = result.stdout.splitlines()
             self.assertEqual(lines[:2], [self.id_a.encode(), os.fsencode(
-                self.root / 'versions' / self.id_a / 'libexec/rzsh-worker')])
+                self.root / 'versions' / self.id_a / 'libexec/zsh')])
             self.assertGreaterEqual(int(lines[2]), 10)
             self.cli('install', self.b)
             self.cli('remove', self.id_a, fail='version is in use')
@@ -364,7 +364,7 @@ class Installation(unittest.TestCase):
                 result = new.capture('print -r -- "$RZSH_INSTALL_VERSION"; print -r -- "$RZSH_WORKER"')
                 new.check_result(result)
                 self.assertEqual(result.stdout.splitlines(), [self.id_b.encode(), os.fsencode(
-                    self.root / 'versions' / self.id_b / 'libexec/rzsh-worker')])
+                    self.root / 'versions' / self.id_b / 'libexec/zsh')])
                 new.exit()
             result = old.capture('print -r -- "$RZSH_INSTALL_VERSION"; print -r -- "$RZSH_ROOT"')
             old.check_result(result)

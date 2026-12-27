@@ -8,7 +8,7 @@
 extern int rzsh_read(int fd, int context, int flags, int status);
 extern size_t rzsh_result(unsigned char *out, size_t cap);
 extern int rzsh_command(int kind, char **args);
-extern int rzsh_report_probe(int status, size_t start, size_t end, const unsigned char *message, size_t len);
+extern int rzsh_report_probe(const unsigned char *bytes, size_t len, int json);
 extern int rzsh_complete_query(const unsigned char *line, size_t len, const char *cursor);
 
 static char *current_line;
@@ -18,8 +18,6 @@ static zlong selected_history;
 static volatile int editor_events;
 static struct ttyinfo editor_cooked;
 static struct ttyinfo editor_raw;
-static char *probe_message;
-static size_t probe_start, probe_end;
 static Histent history_cursor;
 static int history_cursor_index;
 
@@ -184,19 +182,18 @@ rzsh_host_history(void)
 
 /**/
 mod_export int
-rzsh_host_probe(const unsigned char *bytes, size_t len)
+rzsh_host_probe(const unsigned char *bytes, size_t len, size_t *line, char **message)
 {
     Eprog prog;
     char *s;
     int olderr = errflag, oldstatus = lastval, oldnoerrs = noerrs;
     int result, at_eof;
     zlong oldlineno = lineno;
-    size_t diagnostic_len = 0, offset;
-    zlong diagnostic_line;
+    size_t diagnostic_len = 0;
     FILE *previous_stream = rzsh_diagnostic_stream, *stream;
     queue_signals();
-    if (probe_message) { free(probe_message); probe_message = NULL; }
-    stream = open_memstream(&probe_message, &diagnostic_len);
+    *message = NULL;
+    stream = open_memstream(message, &diagnostic_len);
     rzsh_diagnostic_stream = stream;
     pushheap();
     s = metafy((char *)bytes, (int)len, META_HEAPDUP);
@@ -210,16 +207,9 @@ rzsh_host_probe(const unsigned char *bytes, size_t len)
     rzsh_probe_incomplete = 0;
     prog = parse_list();
     at_eof = lexstop;
-    diagnostic_line = lineno;
+    *line = lineno > 0 ? (size_t)lineno : 1;
     rzsh_probe_active = 0;
     result = rzsh_probe_incomplete ? 1 : (prog && !(errflag & ERRFLAG_ERROR) ? 0 : (at_eof ? 1 : 2));
-    /* A line range is conservative even when aliases change token lengths. */
-    probe_start = 0;
-    for (offset = 0; offset < len && diagnostic_line > 1; offset++)
-        if (bytes[offset] == '\n') { probe_start = offset + 1; diagnostic_line--; }
-    probe_end = probe_start;
-    while (probe_end < len && bytes[probe_end] != '\n') probe_end++;
-    if (result == 1) probe_start = probe_end = len;
     rzsh_probe_incomplete = 0;
     strinend();
     inpop();
@@ -247,27 +237,9 @@ bin_probe(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
     }
     s = ztrdup(args[json ? 1 : 0]);
     unmetafy(s, &len);
-    result = rzsh_host_probe((unsigned char *)s, len);
+    result = rzsh_report_probe((unsigned char *)s, len, json);
     zsfree(s);
-    if (json) {
-        const char *message = result == 0 ? "" : probe_message && *probe_message ? probe_message :
-            result == 1 ? "incomplete input" : "invalid syntax";
-        return rzsh_report_probe(result, probe_start, probe_end,
-            (const unsigned char *)message, strlen(message));
-    }
-    puts(result == 0 ? "complete" : result == 1 ? "incomplete" : "invalid");
-    return 0;
-}
-
-/**/
-mod_export size_t
-rzsh_host_diagnostic(size_t *start, size_t *end, unsigned char *out, size_t cap)
-{
-    size_t len = probe_message ? strlen(probe_message) : 0;
-    *start = probe_start;
-    *end = probe_end;
-    if (out && cap >= len && len) memcpy(out, probe_message, len);
-    return len;
+    return result;
 }
 
 /**/
@@ -418,6 +390,8 @@ static struct features module_features = { bintab, 4, NULL, 0, NULL, 0, NULL, 0,
 int
 setup_(UNUSED(Module m))
 {
+    /* Noninteractive callers need builtins only; leave stock ZLE available. */
+    if (!interact) return 0;
     if (zle_load_state == 1) return 1;
     zle_entry_ptr = editor_entry; zle_load_state = 1;
     return 0;
@@ -455,6 +429,5 @@ finish_(UNUSED(Module m))
     if (zle_entry_ptr == editor_entry) { zle_entry_ptr = NULL; zle_load_state = 0; }
     if (current_line) { zsfree(current_line); current_line = NULL; }
     if (context_prompt) { zsfree(context_prompt); context_prompt = NULL; }
-    if (probe_message) { free(probe_message); probe_message = NULL; }
     return 0;
 }

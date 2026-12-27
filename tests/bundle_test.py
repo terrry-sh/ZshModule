@@ -135,9 +135,9 @@ class Bundle(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
         self.assertEqual(lines[:4], [
-            os.fsencode(self.bundle / 'lib/zsh'),
+            b'',
             os.fsencode(self.bundle / 'share/zsh/functions'),
-            os.fsencode(self.bundle / 'libexec/rzsh-worker'), b'RESULT:42'])
+            os.fsencode(self.bundle / 'libexec/zsh'), b'RESULT:42'])
         self.assertNotIn(b'rzsh/editor', lines[4:])
         result = self.cli('--stock', '-c', 'zmodload zsh/zle || exit; print STOCK_OK; zmodload')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -203,7 +203,7 @@ class Bundle(unittest.TestCase):
         self.assertFalse((self.home / 'user-rc-ran').exists())
 
     def test_missing_mismatched_extra_and_symlink_components_fail_before_execution(self):
-        worker = self.bundle / 'libexec/rzsh-worker'
+        worker = self.bundle / 'libexec/zsh'
         original, mode = worker.read_bytes(), worker.stat().st_mode & 0o777
         for mutation, message in [('missing', 'missing component'), ('bytes', 'component hash/size/mode mismatch'),
                                   ('mode', 'component hash/size/mode mismatch'), ('symlink', 'symlink')]:

@@ -221,6 +221,13 @@ def validate(root, output, profiles):
                          ['bash', 'scripts/build.sh'], source, env, timeout=1800)
                 report.setdefault('builds', {})[profile] = json.loads(
                     (source / 'target/build-info.json').read_text())
+                if profile == 'release':
+                    run_step(output, report, 'release-reference',
+                             [python, 'scripts/reference.py'], source, env, timeout=1800)
+                    run_step(output, report, 'release-compare',
+                             [python, 'scripts/compare.py'], source, env)
+                    run_step(output, report, 'release-upstream',
+                             ['make', '-C', 'target/zsh-work/Test', 'check'], source, env)
                 run_step(output, report, profile + '-integration',
                          ['bash', 'scripts/integration.sh'], source, env)
             finally:

@@ -24,7 +24,7 @@ jobs:
       - run: cargo test --locked --workspace
 
   integration:
-    name: Fresh ${{ matrix.profile }} bundle (arm64 macOS)
+    name: Fresh ${{ matrix.profile }} executable (arm64 macOS)
     runs-on: macos-15
     timeout-minutes: 45
     strategy:

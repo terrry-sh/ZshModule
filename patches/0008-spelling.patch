@@ -1,0 +1,55 @@
+--- a/Src/utils.c
++++ b/Src/utils.c
+@@ -4634,3 +4634,2 @@
+     /* TODO: Correction for non-ASCII and multibyte-input keyboards. */
+-    char *p, *q;
+     const char qwertykeymap[] =
+@@ -4664,44 +4664,7 @@
+       keymap = qwertykeymap;
+ 
+-    if (!strcmp(s, t))
+-	return 0;
+-    /* any number of upper/lower mistakes allowed (dist = 1) */
+-    for (p = s, q = t; *p && tulower(*p) == tulower(*q); p++, q++);
+-    if (!*p && !*q)
+-	return 1;
+-    if (!thresh)
+-	return 200;
+-    for (p = s, q = t; *p && *q; p++, q++)
+-	if (*p == *q)
+-	    continue;		/* don't consider "aa" transposed, ash */
+-	else if (p[1] == q[0] && q[1] == p[0])	/* transpositions */
+-	    return spdist(p + 2, q + 2, thresh - 1) + 1;
+-	else if (p[1] == q[0])	/* missing letter */
+-	    return spdist(p + 1, q + 0, thresh - 1) + 2;
+-	else if (p[0] == q[1])	/* missing letter */
+-	    return spdist(p + 0, q + 1, thresh - 1) + 2;
+-	else if (*p != *q)
+-	    break;
+-    if ((!*p && strlen(q) == 1) || (!*q && strlen(p) == 1))
+-	return 2;
+-    for (p = s, q = t; *p && *q; p++, q++)
+-	if (p[0] != q[0] && p[1] == q[1]) {
+-	    int t0;
+-	    char *z;
+-
+-	    /* mistyped letter */
+-
+-	    if (!(z = strchr(keymap, p[0])) || *z == '\n' || *z == '\t')
+-		return spdist(p + 1, q + 1, thresh - 1) + 1;
+-	    t0 = z - keymap;
+-	    if (*q == keymap[t0 - 15] || *q == keymap[t0 - 14] ||
+-		*q == keymap[t0 - 13] ||
+-		*q == keymap[t0 - 1] || *q == keymap[t0 + 1] ||
+-		*q == keymap[t0 + 13] || *q == keymap[t0 + 14] ||
+-		*q == keymap[t0 + 15])
+-		return spdist(p + 1, q + 1, thresh - 1) + 2;
+-	    return 200;
+-	} else if (*p != *q)
+-	    break;
+-    return 200;
++    {
++        extern int rzsh_distance(const char *, const char *, int, const char *);
++        return rzsh_distance(s, t, thresh, keymap);
++    }
+ }

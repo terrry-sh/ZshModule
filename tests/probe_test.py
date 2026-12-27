@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-import json, pathlib, subprocess, tempfile, unittest
+import json, os, pathlib, subprocess, tempfile, unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-ZSH = str(ROOT/'target/zsh-dev')
-MODULES = str(ROOT/'target/modules')
+ZSH = os.environ.get('RZSH_TEST_SHELL', str(ROOT/'target/zsh-dev'))
 def run(script):
-    return subprocess.run([ZSH,'-fc','module_path=("$1" $module_path); zmodload rzsh/editor; '+script,'probe',MODULES],capture_output=True)
+    return subprocess.run([ZSH,'-fc','module_path=(); zmodload rzsh/editor; '+script,'probe'],capture_output=True)
 class Probe(unittest.TestCase):
     def test_classification(self):
         cases={

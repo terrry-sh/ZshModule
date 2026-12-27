@@ -1,5 +1,19 @@
 # Performance and workload checks
 
+## Standalone Zsh 5.9.3 release, 2026-12-27
+
+Native snapshot `b028730f2476139d657ff4e329ff5c9a6f9781f7-9e5e9a9cb589`,
+arm64 macOS 27.0. Thirty isolated PTY samples in the repository with no
+seeded history or paste, zero failures. `just bench --samples 30` reproduces
+the workload. Times measure receipt of PTY output, not terminal paint.
+
+| Workload | Median (ms) | p95 (ms) |
+|---|---:|---:|
+| Startup | 17.116 | 25.438 |
+| Eight-byte key burst | 0.182 | 0.415 |
+| First `git sw` completion | 31.907 | 34.384 |
+| Cached completion | 0.159 | 0.377 |
+
 ## F8b atomic middle-of-buffer line operations, 2026-12-04
 
 Release on arm64 macOS 27.0, native snapshot

@@ -1,14 +1,14 @@
-fn main() {
-    if let Some(arg) = std::env::args().nth(1) {
-        match arg.as_str() {
-            "--check-config" => match rzsh_core::config::Config::load() {
+pub fn run(arg: Option<&[u8]>) {
+    if let Some(arg) = arg {
+        match arg {
+            b"--check-config" => match rzsh_core::config::Config::load() {
                 Ok(_) => println!("Configuration valid (defaults apply to omitted settings)."),
                 Err(error) => {
                     eprintln!("{error}");
                     std::process::exit(1);
                 }
             },
-            "--version" => println!(
+            b"--version" => println!(
                 "rzsh-worker 0.1.0 protocol {}",
                 rzsh_core::protocol::VERSION
             ),

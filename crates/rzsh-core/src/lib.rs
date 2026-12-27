@@ -15,6 +15,7 @@ mod npm_completion;
 pub mod protocol;
 pub mod providers;
 pub mod recent_directories;
+pub mod shell;
 mod ssh_config;
 pub mod syntax;
 pub mod terminal;

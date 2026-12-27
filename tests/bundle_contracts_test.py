@@ -83,8 +83,8 @@ class BundleContracts(unittest.TestCase):
                 runtime.environment(self.root)
         with patch.dict(os.environ, dict(HOME=home, RZSH_WORKER=''), clear=True):
             env = runtime.environment(self.root)
-        self.assertEqual(env['ZDOTDIR'], str(self.root / 'profile'))
-        self.assertEqual(env['RZSH_WORKER'], str(self.root / 'libexec/rzsh-worker'))
+        self.assertNotIn('ZDOTDIR', env)
+        self.assertEqual(env['RZSH_WORKER'], str(self.root / 'libexec/zsh'))
         self.assertNotIn('MODULE_PATH', env, 'never import security-sensitive module_path through environment')
         self.assertEqual(env['RZSH_CONFIG_DIR'], str(self.root / '.config/rzsh'))
 

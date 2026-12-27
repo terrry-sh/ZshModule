@@ -111,7 +111,7 @@ def main():
         # A new managed launch from an old managed shell may inherit its pinned
         # worker. Clear only recognized managed-worker paths, never arbitrary
         # foreign overrides (the bundle runtime still rejects those).
-        workers = {str(root / 'versions' / item / 'libexec/rzsh-worker') for item in state['versions']}
+        workers = {str(root / 'versions' / item / 'libexec/zsh') for item in state['versions']}
         if env.get('RZSH_WORKER') in workers:
             env.pop('RZSH_WORKER')
         env.update(RZSH_INSTALL_ROOT=str(root), RZSH_INSTALL_VERSION=version,

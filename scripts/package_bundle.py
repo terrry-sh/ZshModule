@@ -134,8 +134,7 @@ def notices(source, bundle, env):
 
 def macho_requirements(bundle):
     components, dependencies, minimums = [], set(), []
-    paths = [bundle / 'libexec/zsh', bundle / 'libexec/rzsh-worker',
-             *sorted((bundle / 'lib/zsh').rglob('*.so'))]
+    paths = [bundle / 'libexec/zsh']
     for path in paths:
         arch = subprocess.check_output(['lipo', '-archs', str(path)], text=True).strip()
         if arch != 'arm64':
@@ -168,17 +167,7 @@ def assemble(source, bundle, provenance, env):
     if info['profile'] != 'release' or info['worker_protocol'] != 3:
         raise RuntimeError('A matching protocol-3 release build is required')
     host = (source / 'target/zsh-dev').resolve()
-    modules = host.parent.parent / '.prefix/lib/zsh/5.9'
-    if not modules.is_dir():
-        raise RuntimeError('Missing built/installed Zsh runtime modules')
     copy_file(host, bundle / 'libexec/zsh', 0o755)
-    copy_file(source / 'target/release/rzsh-worker', bundle / 'libexec/rzsh-worker', 0o755)
-    shutil.copytree(modules, bundle / 'lib/zsh')
-    # Pin the editor to the freshly smoke-checked development module, not an
-    # unrelated module found through a host's compiled absolute module path.
-    copy_file(source / 'target/modules/rzsh/editor.so', bundle / 'lib/zsh/rzsh/editor.so', 0o755)
-    for name in ('.zshenv', '.zshrc'):
-        copy_file(source / 'profile' / name, bundle / 'profile' / name, 0o644)
     copy_file(source / 'scripts/bundle-launcher', bundle / 'bin/rzsh', 0o755)
     copy_file(source / 'scripts/bundle_runtime.py', bundle / 'libexec/bundle_runtime.py', 0o644)
     copy_file(source / 'examples/config.toml', bundle / 'share/config.toml', 0o644)

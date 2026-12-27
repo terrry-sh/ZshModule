@@ -112,8 +112,10 @@ class WorkerInteractions(unittest.TestCase):
                 shell.type('rec')
                 shell.press('Tab')
                 bad = worker.request(shell, 1)
+                # Invalid frames retire the worker immediately. Its post-write
+                # acknowledgement can race SIGKILL; the editor reply proves delivery.
                 worker.send(shell, bad, worker.response(bad, stale=True, label='STALE_RESPONSE'),
-                            final=True)
+                            final=True, wait=False)
                 self.shown(shell, 'Invalid provider data')
                 shell.expect_input('rec')
                 self.assertNotIn(b'STALE_RESPONSE', shell.raw)

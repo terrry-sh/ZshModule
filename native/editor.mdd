@@ -1,14 +1,5 @@
 name=rzsh/editor
-link=dynamic
+link=static
 load=no
 autofeatures="b:rzsh-probe b:rzsh-complete b:abbr b:rzsh-config"
 objects="editor.o"
-
-:<<\Make
-MODDOBJS_editor += $(RUST_LIB)
-editor.$(DL_EXT): $(RUST_LIB) $(RUST_LINK_STAMP)
-override LIBS += $(RUST_NATIVE_LIBS)
-ifneq ($(RUST_MODULE_LDFLAGS),)
-override DLLDFLAGS = $(RUST_MODULE_LDFLAGS)
-endif
-Make
