@@ -28,6 +28,22 @@ or the fraction of upstream features exercised at runtime.
 `zmodload` still registers features from the static table. Zsh shell scripts
 such as `compinit` are a separate resource, not native modules.
 
+### Terminal support
+
+The default (`ansi`) build uses built-in xterm-compatible capabilities for native Zsh
+prompts and `--stock` ZLE. It needs no curses, termcap or terminfo library,
+headers, or terminal database. The Rust editor already uses terminal escape
+sequences directly. `zsh/curses`, `zsh/termcap` and `zsh/terminfo` are omitted,
+so `zcurses`, `echotc`, `echoti`, `$termcap` and `$terminfo` are unavailable.
+Use `RZSH_TERMINAL=system just release` to build with the system terminal library
+and its available modules. The terminal choice is recorded in
+`target/build-info.json` and uses a separate native build tree. Use `just deps`
+to check the release binary's system-library dependencies. For Linux
+deployments, build with a toolchain that matches the target CPU architecture
+and libc.
+
+### Startup
+
 `Src/main.c` calls `src/startup.rs` before entering the shell. Rust handles CLI
 commands, configuration paths and `--internal-worker`, then returns to C.
 Native invocation as `zsh`, `sh`, `ksh` or `bash` preserves upstream startup

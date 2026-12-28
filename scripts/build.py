@@ -11,11 +11,13 @@ if not (ROOT / 'vendor/zsh/Src/zsh.h').exists():
     raise SystemExit('Run git submodule update --init --recursive first.')
 profile = os.environ.get('RZSH_BUILD_PROFILE', 'debug')
 if profile not in ('debug', 'release'): raise SystemExit('RZSH_BUILD_PROFILE must be debug or release')
+terminal = os.environ.get('RZSH_TERMINAL', 'ansi')
+if terminal not in ('system', 'ansi'): raise SystemExit('RZSH_TERMINAL must be system or ansi')
 revision = subprocess.check_output(['git','-C','vendor/zsh','rev-parse','HEAD'], text=True).strip()
 patches = sorted((ROOT/'patches').glob('*.patch'))
 asan = os.getenv('RZSH_ASAN') == '1'
 hash_input = (pathlib.Path(__file__).read_bytes() + (ROOT/'native/editor.mdd').read_bytes()
-              + b''.join(p.read_bytes() for p in patches) + bytes([asan]))
+              + b''.join(p.read_bytes() for p in patches) + bytes([asan]) + terminal.encode())
 identity = revision + '-' + hashlib.sha256(hash_input).hexdigest()[:12]
 work = ROOT / 'target/zsh' / identity
 work.mkdir(parents=True, exist_ok=True)
@@ -30,17 +32,24 @@ if not (work/'.source-ready').exists():
     # instead of letting zsh.mdd run git describe on the enclosing application.
     (work/'Src/patchlevel.h.release').write_text(f'#define ZSH_PATCHLEVEL "rzsh-{revision[:12]}"\n')
     (work/'.source-ready').touch()
-dest = work / 'Src' / 'Rzsh'
-dest.mkdir(exist_ok=True)
-for filename in ('editor.c', 'editor.mdd'):
+native_files = {
+    'editor.c': 'Rzsh/editor.c',
+    'editor.mdd': 'Rzsh/editor.mdd',
+    'ansi_terminal.c': 'rzsh_ansi_terminal.c',
+    'ansi_terminal.h': 'rzsh_ansi_terminal.h',
+}
+(work/'Src/Rzsh').mkdir(exist_ok=True)
+for filename, destination in native_files.items():
     source = ROOT / 'native' / filename
-    target = dest / filename
+    target = work / 'Src' / destination
     if not target.exists() or target.read_bytes() != source.read_bytes(): shutil.copyfile(source,target)
 if not (work/'configure').exists(): subprocess.run(['./Util/preconfig'],cwd=work,check=True)
 if not (work/'Makefile').exists():
     env = dict(os.environ, CFLAGS='-O2 -std=gnu17 -Wno-implicit-int -Wno-implicit-function-declaration')
+    terminal_flag = '--enable-ansi-terminal' if terminal == 'ansi' else '--disable-ansi-terminal'
     subprocess.run(['./configure','--disable-dynamic','--disable-gdbm','--disable-pcre',
-                    '--enable-custom-patchlevel=rzsh-'+identity[:12], '--prefix=/usr/local'],cwd=work,env=env,check=True)
+                    terminal_flag, '--enable-custom-patchlevel=rzsh-'+identity[:12],
+                    '--prefix=/usr/local'],cwd=work,env=env,check=True)
 modules = (work/'config.modules').read_text().splitlines()
 static = [line.split()[0][5:] for line in modules if line.startswith('name=') and ' link=static ' in line]
 if any(' link=dynamic ' in line for line in modules) or not {
@@ -80,5 +89,6 @@ work_link.symlink_to(work)
 launcher = ROOT/'target/bin/rzsh'
 launcher.unlink(missing_ok=True)
 launcher.symlink_to('../'+profile+'/rzsh')
-(ROOT/'target/build-info.json').write_text(json.dumps({'zsh_revision':revision,'build_id':identity,'profile':profile,'worker_protocol':3},indent=2)+'\n')
+(ROOT/'target/build-info.json').write_text(json.dumps({'zsh_revision':revision,'build_id':identity,'profile':profile,
+                                                       'terminal':terminal,'worker_protocol':3},indent=2)+'\n')
 print(f'Built target/{profile}/rzsh ({len(static)} statically linked entries including zsh/main).')

@@ -1,0 +1,85 @@
+--- a/configure.ac
++++ b/configure.ac
+@@ -636,1 +636,1 @@
+-AC_CHECK_HEADERS(sys/time.h sys/times.h sys/select.h termcap.h termio.h \
++AC_CHECK_HEADERS(sys/time.h sys/times.h sys/select.h termio.h \
+@@ -643,2 +643,8 @@
+-		 sys/stropts.h iconv.h ncurses.h ncursesw/ncurses.h \
+-		 ncurses/ncurses.h)
++		 sys/stropts.h iconv.h)
++
++AC_ARG_ENABLE([ansi-terminal],
++  AS_HELP_STRING([--enable-ansi-terminal],
++                 [use built-in ANSI terminal capabilities instead of curses/termcap]))
++if test x$enable_ansi_terminal != xyes; then
++  AC_CHECK_HEADERS(termcap.h ncurses.h ncursesw/ncurses.h ncurses/ncurses.h)
++fi
+@@ -713,0 +720,1 @@
++if test x$enable_ansi_terminal != xyes; then
+@@ -747,0 +755,1 @@
++fi
+@@ -769,0 +778,6 @@
++if test x$enable_ansi_terminal = xyes; then
++  AC_DEFINE([RZSH_ANSI_TERMINAL], [1], [Use built-in ANSI terminal capabilities.])
++  AC_DEFINE([TGETENT_ACCEPTS_NULL], [1])
++  AC_DEFINE([TGETENT_SUCCESS], [1])
++  EXTRAZSHOBJS="$EXTRAZSHOBJS rzsh_ansi_terminal.o"
++else
+@@ -847,0 +862,1 @@
++fi
+@@ -925,0 +941,1 @@
++if test x$enable_ansi_terminal != xyes; then
+@@ -951,0 +968,1 @@
++fi
+@@ -1282,2 +1299,0 @@
+-	       tgetent tigetflag tigetnum tigetstr setupterm initscr resize_term \
+-	       getcchar setcchar waddwstr wget_wch win_wch use_default_colors \
+@@ -1298,1 +1313,6 @@
++
++if test x$enable_ansi_terminal != xyes; then
++  AC_CHECK_FUNCS(tgetent tigetflag tigetnum tigetstr setupterm initscr resize_term \
++                 getcchar setcchar waddwstr wget_wch win_wch use_default_colors)
++fi
+ AC_FUNC_STRCOLL
+@@ -1356,2 +1376,3 @@
+ [Define to 1 if tgetent() accepts NULL as a buffer.])
++if test x$enable_ansi_terminal != xyes; then
+ AC_CACHE_CHECK(if tgetent accepts NULL,
+@@ -1413,2 +1434,3 @@
+   AC_DEFINE(TGETENT_SUCCESS, 1)
+ fi
++fi
+@@ -1581,1 +1603,2 @@
++if test x$enable_ansi_terminal != xyes; then
+ AC_CACHE_CHECK(location of curses header, zsh_cv_path_curses_header,
+@@ -1739,2 +1762,3 @@
+ fi
+ AC_SUBST(ZSH_TERM_H)
++fi
+@@ -2917,2 +2941,7 @@
+     esac
++    case "$enable_ansi_terminal:$name" in
++      yes:zsh/curses|yes:zsh/termcap|yes:zsh/terminfo)
++        link=no
++        ;;
++    esac
+     case "${load}" in
+--- a/Src/Makefile.in
++++ b/Src/Makefile.in
+@@ -90,0 +91,3 @@
++rzsh_ansi_terminal.o: $(sdir)/rzsh_ansi_terminal.c $(sdir)/rzsh_ansi_terminal.h
++	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $(sdir)/rzsh_ansi_terminal.c
++
+--- a/Src/prototypes.h
++++ b/Src/prototypes.h
+@@ -35,0 +36,3 @@
++#ifdef RZSH_ANSI_TERMINAL
++#include "rzsh_ansi_terminal.h"
++#else
+@@ -62,0 +66,1 @@
++#endif
+--- a/Src/zsh.mdd
++++ b/Src/zsh.mdd
+@@ -21,1 +21,1 @@
+-hdrdeps="zshcurses.h zshterm.h"
++hdrdeps="zshcurses.h zshterm.h rzsh_ansi_terminal.h"

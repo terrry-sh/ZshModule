@@ -18,8 +18,9 @@ alongside the remaining release-validation work.
 For a copy-and-paste walkthrough from building to screenshots and visual review,
 see [Build, run and collect terminal acceptance](docs/BUILD_AND_ACCEPTANCE.md).
 
-Requires Rust/Cargo (edition 2024), Clang and the macOS SDK, Make, Git, Python 3,
-Autoconf and tar. With Homebrew, `brew install autoconf just` supplies the build tools.
+Requires Rust/Cargo (edition 2024), a C toolchain, Make, Git, Python 3,
+Autoconf and tar. On macOS, use Clang and the macOS SDK; Homebrew can supply
+Autoconf and `just` with `brew install autoconf just`.
 Cargo dependencies are pinned in `Cargo.lock`.
 
 ```sh
@@ -35,9 +36,12 @@ Copy **`target/release/rzsh`** by itself to a compatible machine. The editor,
 worker mode, startup profile and example settings are embedded. `just deps`
 shows system libraries. `just modules` lists the configured native modules.
 `zmodload` activates built-ins only; there is no external module search.
-The upstream shell-function collection is not embedded. Linux is unvalidated.
+The upstream shell-function collection is not embedded.
 
 Without `just`, run `RZSH_BUILD_PROFILE=release bash scripts/build.sh`.
+The default build uses built-in capabilities for xterm-compatible terminals
+and needs no ncurses or terminfo. Use `RZSH_TERMINAL=system just release` to
+build against the system terminal library.
 `target/bin/rzsh` points to the most recent build. Nothing is installed.
 See [the build and upgrade guide](docs/STATIC_BUILD.md) for the Rust/C boundary.
 
