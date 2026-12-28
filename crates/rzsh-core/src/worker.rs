@@ -6,6 +6,40 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+
+/// Run only inside a worker process group. The client enforces the deadline.
+pub(crate) fn capture_bounded(command: &mut Command, max_bytes: usize) -> Result<Vec<u8>, Outcome> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Outcome::ToolUnavailable
+            } else {
+                Outcome::ProviderFailure
+            }
+        })?;
+    let mut bytes = vec![];
+    let result = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes);
+    if result.is_err() || bytes.len() > max_bytes {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Outcome::InvalidData);
+    }
+    if child.wait().is_ok_and(|s| s.success()) {
+        Ok(bytes)
+    } else {
+        Err(Outcome::ProviderFailure)
+    }
+}
+
 #[derive(Default)]
 pub struct Client {
     child: Option<Child>,
@@ -186,12 +220,16 @@ impl Client {
     }
 
     pub fn poll(&mut self) -> Option<Response> {
+        self.poll_with_timeout(Duration::from_secs(1))
+    }
+
+    pub(crate) fn poll_with_timeout(&mut self, timeout: Duration) -> Option<Response> {
         if let Some(response) = self.ready.take() {
             self.pending = None;
             return Some(response);
         }
         let (id, start) = self.pending?;
-        if start.elapsed() > Duration::from_secs(1) {
+        if start.elapsed() > timeout {
             return Some(self.failed(id, Outcome::Timeout));
         }
         while self.written < self.output.len() {
@@ -216,7 +254,7 @@ impl Client {
                 Err(outcome) => return Some(self.failed(id, outcome)),
             };
             // Neither partial reads nor preliminary frames renew the deadline.
-            if start.elapsed() > Duration::from_secs(1) {
+            if start.elapsed() > timeout {
                 return Some(self.failed(id, Outcome::Timeout));
             }
             if response.stage == Stage::Preliminary {

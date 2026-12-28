@@ -3,36 +3,73 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>rzsh settings</title>
+  <title>rzsh · Prompt studio</title>
   <style>
-    :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
-    body { max-width: 46rem; margin: clamp(1rem, 5vw, 3rem) auto; padding: 0 1rem; }
-    h1 { margin: 0; }
-    p { margin: 0.5rem 0 1rem; }
-    .settings { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
-    fieldset { min-width: 0; margin: 0; padding: 0.75rem 1rem; border: 1px solid GrayText; border-radius: 0.5rem; }
-    legend { padding: 0 0.25rem; font-weight: 650; }
-    label { display: block; margin-bottom: 0.45rem; }
-    select, button { font: inherit; }
-    select { display: block; width: 100%; margin-bottom: 0.75rem; padding: 0.35rem; }
-    input[type="checkbox"] { margin-inline-start: 0; }
-    .prompt-preview { grid-column: 1 / -1; }
-    .preview, textarea { font: 0.95rem/1.5 ui-monospace, Menlo, monospace; }
-    .preview { container-type: inline-size; padding: 0.9rem 1rem; border-radius: 0.5rem; }
-    .preview-line { display: grid; grid-template-columns: minmax(0, 1fr); }
-    .header { display: flex; gap: 2ch; min-width: 0; overflow: hidden; white-space: pre; }
-    .path, .input { min-width: 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
-    .details { flex: none; }
-    @container (min-width: 20ch) {
-      .compact .preview-line { grid-template-columns: minmax(0, max-content) max-content; gap: 2ch; }
+    :root {
+      color-scheme: light dark;
+      --paper: #f6f7fa; --panel: white; --ink: #191b29; --muted: #62697c;
+      --line: #dce0e9; --accent: #5445da; --wash: #edebff;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      font: 15px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--paper);
+      accent-color: var(--accent);
     }
-    .output { margin-top: 1.5rem; }
-    .output label { font-weight: 650; }
-    textarea { box-sizing: border-box; width: 100%; padding: 0.75rem; border-radius: 0.5rem; resize: vertical; }
-    button { padding: 0.35rem 0.75rem; }
-    #copy-status { display: inline-block; margin-inline-start: 0.5rem; }
-    .dark { background: #18212b; color: #e7edf4; }
-    .light { background: #f4f6f8; color: #18212b; }
+    @media (prefers-color-scheme: dark) {
+      :root { --paper: #101116; --panel: #1e2029; --ink: #f2f3fc; --muted: #afb4c5;
+        --line: #363946; --accent: #aba3ff; --wash: #343053; }
+    }
+    * { box-sizing: border-box; }
+    body, h1, h2, p { margin: 0; }
+    main, nav { width: min(1130px, 92%); margin: auto; }
+    main { padding-bottom: 5rem; }
+    header { background: var(--panel); border-bottom: 1px solid var(--line); }
+    nav, .bar, .actions, .title, .filters, .caption, .chrome, .logo { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; }
+    nav, .bar, .caption { justify-content: space-between; }
+    nav { padding: 1rem 0; }
+    .logo { font: 700 1.35rem var(--mono); letter-spacing: -.06em; }
+    .logo svg { width: 2.15rem; height: 2.15rem; }
+    h1 { font-size: 1rem; font-weight: 520; color: var(--muted); padding-left: .85rem; border-left: 1px solid var(--line); }
+    h2 { font-size: 1.4rem; letter-spacing: -.035em; }
+    p, small, .hint { color: var(--muted); font-size: .89rem; }
+    button, select, input { font: inherit; color: inherit; }
+    a, button { cursor: pointer; }
+    p a { color: var(--accent); text-underline-offset: 3px; }
+    h2 label { font: inherit; }
+    button, .link { display: inline-flex; align-items: center; justify-content: center; gap: .55rem;
+      border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: .55rem .95rem;
+      font-size: .89rem; font-weight: 600; text-decoration: none; color: inherit; }
+    button:hover:not(:disabled), .link:hover { border-color: var(--accent); }
+    button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    .primary { background: #5445da; color: white; border-color: #5445da; }
+    .primary:hover { background: #4537c4; }
+    .primary svg { width: 1.1rem; height: 1.1rem; }
+    .live { z-index: 1; padding: 1.4rem 0 .75rem; background: var(--paper); }
+    @media (min-height: 690px) and (min-width: 600px) {
+      .live { position: sticky; top: 0; }
+      html { scroll-padding-top: 195px; }
+    }
+    .window { border-radius: 14px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 6px 18px #17182f0c; }
+    .dark { background: #171a24; color: #e7eaf5; }
+    .light { background: #f9f9fd; color: #222538; }
+    .chrome { min-height: 43px; padding: .55rem 1.25rem; font-size: .83rem; border-bottom: 1px solid #88889d33; background: #88889d0d; }
+    .chrome .dots { height: 10px; width: 10px; border-radius: 50%; background: #ff7169; box-shadow: 17px 0 #ffc452, 34px 0 #44cc83; margin-right: 3rem; }
+    .chrome label { margin-left: auto; font-weight: 450; }
+    .chrome button { background: none; padding: .15rem .25rem; border-color: transparent; color: inherit; }
+    .preview { display: grid; align-content: center; min-width: 0; font: 1rem/1.65 var(--mono); container-type: inline-size; }
+    #preview { min-height: 105px; padding: 1.3rem 1.5rem; }
+    .preview-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content); column-gap: 2ch; align-items: baseline; }
+    .header, .input { min-width: 0; overflow: hidden; white-space: pre; }
+    .input { grid-column: 1 / -1; text-align: left; }
+    .right { grid-area: 1 / 2; text-align: right; }
+    .header:empty { display: none; }
+    .input::after { content: ""; display: inline-block; width: .58em; height: 1.1em; vertical-align: -.18em; background: currentColor; opacity: .65; }
+    .header span { padding-block: .18em; }
+    @container (min-width: 22ch) {
+      .compact .preview-line { grid-template-columns: minmax(0, max-content) minmax(0, max-content) minmax(0, 1fr); column-gap: 0; }
+      .compact .input { grid-column: 2; }
+      .compact .header:not(:empty) { padding-right: 2ch; }
+      .compact .right:not(:empty) { grid-column: 3; padding: 0 0 0 2ch; }
+    }
     .dark .header { color: #5fd7ff; }
     .light .header { color: #005f87; }
     .dark.compact .header { color: #5fd7d7; }
@@ -43,53 +80,172 @@
     .light .failed { color: #af0000; }
     .plain .header, .plain .marker { color: inherit; font-weight: normal; }
     .header, .marker { font-weight: bold; }
+    .bar { margin: 1rem 0; }
+    .filters { padding: 3px; gap: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+    .filters button { padding: .35rem .85rem; border: none; background: transparent; color: var(--muted); }
+    .filters button[aria-pressed=true], #active button[aria-pressed=true] { background: var(--wash); color: var(--accent); }
+    #gallery { display: grid; gap: 1rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .card { display: block; padding: .45rem; min-width: 0; text-align: left; border-radius: 13px; box-shadow: 0 2px 3px #141d3c05; container-type: inline-size; }
+    .card[aria-pressed=true] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+    .card[aria-pressed=true] .name { color: var(--accent); }
+    .card .preview { font-size: 12px; font-size: clamp(10px, 3.9cqi, 13px); min-height: 88px; padding: 0 4%; border-radius: 8px; }
+    .card .light { border: 1px solid #dfe1ec; }
+    .card .input::after { opacity: .4; }
+    .caption { padding: .65rem .45rem .2rem; }
+    .name { font-size: .96rem; font-weight: 650; }
+    .caption small { margin-left: auto; font-size: .8rem; font-weight: 450; }
+    .check { border: 1px solid var(--line); border-radius: 50%; height: 1.12rem; width: 1.12rem; }
+    .card[aria-pressed=true] .check { background: #5445da; border-color: #5445da; }
+    .card[aria-pressed=true] .check::after { content: ""; display: block; border: solid white; border-width: 0 2px 2px 0; transform: rotate(45deg); width: 4px; height: 8px; margin: 1px auto; }
+    [hidden] { display: none !important; }
+    .panel, fieldset { background: var(--panel); min-width: 0; margin: 0; padding: 1.4rem; border: 1px solid var(--line); border-radius: 13px; }
+    .options { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .options > :first-child { grid-column: 1 / -1; }
+    .module { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 1rem; margin-bottom: 1rem; }
+    .section { margin-top: 2.5rem; }
+    legend { float: left; font-size: 1.05rem; font-weight: 650; width: 100%; margin-bottom: 1rem; }
+    legend + * { clear: both; }
+    label { font-size: .87rem; font-weight: 560; }
+    input[type=checkbox] { margin: 0 .35rem 0 0; vertical-align: -.1rem; }
+    select, input[type=text], textarea { font: .92rem var(--mono); display: block; width: 100%; padding: .6rem; min-height: 2.65rem;
+      margin-top: .35rem; border-radius: 7px; background: var(--paper); color: var(--ink); border: 1px solid var(--line); }
+    input:disabled { opacity: .55; }
+    .toggle { display: block; margin-bottom: 1rem; }
+    #active > div { display: flex; gap: .4rem; margin-bottom: .65rem; align-items: center; flex-wrap: wrap; font-size: .86rem; }
+    #active button { font: .84rem var(--mono); padding: .28rem .6rem; }
+    #active + p { margin: .9rem 0; }
+    textarea { resize: vertical; margin: 1rem 0; line-height: 1.6; }
+    #copy-status { position: fixed; bottom: 2rem; right: 4%; background: #34314e; color: white; padding: .65rem 1rem; border-radius: 9px; z-index: 2; }
+    #copy-status:empty { display: none; }
+    @media (max-width: 980px) {
+      #gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 665px) {
+      #gallery, .options { grid-template-columns: minmax(0, 1fr); }
+      .panel, fieldset, #preview { padding: 1rem; }
+      .chrome { padding-inline: .85rem; }
+      .chrome .dots { display: none; }
+      .preview { font-size: .85rem; }
+      .filters button { padding: .3rem .65rem; }
+    }
   </style>
 </head>
 <body>
+  <header>
+    <nav aria-label="Configuration">
+      <div class="title">
+        <span class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#5445da"/><path d="m8 10 6 6-6 6m9-1h7" stroke="white" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>rzsh</span>
+        <h1>Prompt studio</h1>
+      </div>
+      <div class="actions">
+        <a class="link" href="#output">View TOML</a>
+        <button type="button" class="primary" id="copy"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M4 14a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2"/></svg>Copy TOML</button>
+      </div>
+    </nav>
+  </header>
   <main>
-    <h1>rzsh settings</h1>
-    <p>Preview a prompt and generate TOML. The form starts with rzsh defaults and runs offline.</p>
     <form id="settings" class="settings">
-      <fieldset>
-        <legend>Appearance</legend>
-        <label>Prompt
-          <select name="prompt">
-            <option value="classic">Classic · two rows</option>
-            <option value="compact">Compact · inline</option>
-            <option value="plain">Plain · no prompt color</option>
-          </select>
-        </label>
-        <label>Terminal theme
-          <select name="theme">
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-          </select>
-        </label>
-        <label><input type="checkbox" name="ascii"> Use an ASCII prompt marker</label>
-      </fieldset>
-      <fieldset>
-        <legend>Editing</legend>
-        <label><input type="checkbox" name="suggestions" checked> History suggestions</label>
-        <label><input type="checkbox" name="highlighting" checked> Syntax highlighting</label>
-        <label><input type="checkbox" name="completions" checked> Completions</label>
-      </fieldset>
-      <fieldset class="prompt-preview">
-        <legend>Prompt preview</legend>
-        <label><input type="checkbox" id="failed"> Preview a failed command</label>
-        <div id="preview" class="preview">
-          <div class="preview-line">
-            <span class="header"><span class="path">~/projects/demo</span><span id="details" class="details"></span></span>
-            <span class="input"><span id="marker" class="marker"></span>git status</span>
+      <section class="live" aria-label="Live prompt preview">
+        <div class="window dark" id="window">
+          <div class="chrome">
+            <span class="dots" aria-hidden="true"></span>
+            <strong id="selected" aria-live="polite">Classic</strong>
+            <label><input type="checkbox" id="failed"> Failed command</label>
+            <button type="button" id="reset" title="Restore this preset">↺ Reset</button>
           </div>
+          <div id="preview" class="preview"></div>
+        </div>
+      </section>
+      <div class="bar">
+        <div>
+          <h2>Prompt gallery</h2>
+          <p>Choose a starting point, then <a href="#customize">customize it</a>. All previews use sample data.</p>
+        </div>
+        <div class="filters" role="group" aria-label="Filter prompts">
+          <button type="button" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" data-filter="dark" aria-pressed="false">Dark</button>
+          <button type="button" data-filter="light" aria-pressed="false">Light</button>
+          <button type="button" data-filter="compact" aria-pressed="false">Inline</button>
+        </div>
+      </div>
+      <div id="gallery" role="group" aria-label="Prompt presets"></div>
+      <template id="terminal">
+        <span class="preview-line">
+          <span class="header left"></span><span class="header right"></span>
+          <span class="input"><span class="marker"></span><span class="command"></span></span>
+        </span>
+      </template>
+      <div id="customize" class="bar section">
+        <h2>Customize</h2>
+        <p>Switching presets replaces prompt edits. Editing preferences and timeout are kept.</p>
+      </div>
+      <div class="options">
+      <fieldset>
+        <legend>Prompt modules</legend>
+        <div id="active"></div>
+        <p>Select a module to add or edit it. Git and Git detailed replace each other.</p>
+        <div class="module">
+        <label>Module<select id="module"></select></label>
+        <label>Placement<select id="placement">
+          <option value="off">Off</option><option value="left">Left</option><option value="right">Right</option>
+        </select></label>
+        <label>Text color<input id="color" type="text" placeholder="cyan or #56b6c2" list="colors"></label>
+        <label>Background<input id="background" type="text" placeholder="Transparent" list="colors"></label>
+        <datalist id="colors"><option>black</option><option>red</option><option>green</option><option>yellow</option><option>blue</option><option>magenta</option><option>cyan</option><option>white</option></datalist>
+        <label>Symbol<input id="symbol" type="text" placeholder="Default"></label>
+        <label>Format<input id="format" type="text" placeholder="{symbol} {value}"></label>
+        </div>
+        <div class="actions">
+          <button type="button" id="earlier">← Earlier</button>
+          <button type="button" id="later">Later →</button>
+          <p>Use {symbol}, {value} or {text} (original label).</p>
         </div>
       </fieldset>
+      <fieldset>
+        <legend>Appearance</legend>
+        <div class="module">
+          <label>Layout
+            <select name="prompt">
+              <option value="classic">Classic · two rows</option>
+              <option value="compact">Compact · inline</option>
+              <option value="plain">Plain · no color</option>
+            </select>
+          </label>
+          <label>Terminal theme
+            <select name="theme">
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+            </select>
+          </label>
+          <label>Custom marker<input type="text" id="custom-marker" placeholder="❯"></label>
+          <label>Marker color<input type="text" id="marker-color" list="colors" placeholder="Default"></label>
+        </div>
+        <label class="toggle"><input type="checkbox" name="ascii"> ASCII marker when no custom marker is set</label>
+        <p>Match the theme to your terminal background. Failed commands use a red marker.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Editor preferences</legend>
+        <label class="toggle"><input type="checkbox" name="suggestions" checked> History suggestions</label>
+        <label class="toggle"><input type="checkbox" name="highlighting" checked> Syntax highlighting</label>
+        <label class="toggle"><input type="checkbox" name="completions" checked> Completions</label>
+        <label>Time limit per background module
+          <select id="timeout">
+            <option value="250">250 ms</option>
+            <option value="500">500 ms</option>
+            <option value="1000" selected>1 second</option>
+            <option value="2000">2 seconds</option>
+            <option value="5000">5 seconds</option>
+          </select>
+        </label>
+      </fieldset>
+      </div>
     </form>
-    <section class="output" aria-label="TOML output">
-      <label for="toml">Generated TOML</label>
-      <p id="toml-help">Copy the settings you want into <code>config.toml</code>. Replace existing
-        keys or add missing keys before the first <code>[table]</code>, then run <code>rzsh-config reload</code>.</p>
-      <textarea id="toml" rows="6" readonly spellcheck="false" aria-describedby="toml-help"></textarea>
-      <button type="button" id="copy">Copy TOML</button>
+    <section class="panel section" id="output" aria-label="TOML output">
+      <h2><label for="toml">Generated TOML</label></h2>
+      <p id="toml-help">This offline page starts from defaults. Replace previous prompt settings and matching keys
+        in <code>config.toml</code> before the first <code>[table]</code>, then run <code>rzsh-config reload</code>.</p>
+      <textarea id="toml" rows="10" readonly spellcheck="false" aria-describedby="toml-help"></textarea>
+      <button type="button" class="primary" id="copy-bottom">Copy TOML</button>
       <span id="copy-status" role="status"></span>
     </section>
     <noscript>Enable JavaScript in this page to preview settings and generate TOML.</noscript>
@@ -98,10 +254,237 @@
     const settings = document.querySelector('#settings');
     const failed = document.querySelector('#failed');
     const preview = document.querySelector('#preview');
-    const details = document.querySelector('#details');
-    const marker = document.querySelector('#marker');
+    const gallery = document.querySelector('#gallery');
+    const terminal = document.querySelector('#terminal');
+    const customMarker = document.querySelector('#custom-marker');
+    const markerColor = document.querySelector('#marker-color');
     const toml = document.querySelector('#toml');
     const copyStatus = document.querySelector('#copy-status');
+    const samples = {
+      directory: ['', '~/atlas'], git: ['', 'main'], git_detailed: ['', 'main +2'],
+      git_state: ['', 'REBASE 2/3'], git_metrics: ['', 'lines +12 -4'], package: ['', 'api v1.2.0'],
+      python: ['py','3.13 (api)'], rust: ['rust','1.88'], rust_toolchain: ['', 'nightly'],
+      nodejs: ['node','22'], go: ['go','1.24'], aws: ['aws','dev@us-west-2'], aws_expiration: ['', '42m'],
+      kubernetes: ['k8s','dev/api'], docker: ['docker','desktop-linux'], jobs: ['jobs','2'],
+      sudo: ['', 'sudo'], shlvl: ['lvl','2'], battery: ['', '83%+'], os: ['', 'macOS'], time: ['', '12:34:56'],
+      root: ['', 'root'], ssh: ['', 'ssh'], status: ['exit','1'], duration: ['', '2.5s'],
+    };
+    // Recipes are ordinary rzsh settings. Never export browser-only names or sample data.
+    const presets = [
+      {
+        name: 'Classic', command: 'git status', prompt: 'classic', theme: 'dark',
+        left: ['directory','git','root','ssh','status','duration'], right: [], styles: {},
+      },
+      {
+        name: 'Aurora', command: 'git switch dev', prompt: 'classic', theme: 'dark',
+        marker: '╰─❯', markerColor: '#63e6c3',
+        left: ['directory','git_detailed','git_state','status'], right: ['duration','time'],
+        styles: {
+          directory: {color: '#63e6c3', format: '╭─ {value}'},
+          git_detailed: {color: '#c4a5ff', symbol: '⎇'},
+          git_state: {color: '#ffba88'}, status: {color: '#ff779b'},
+          duration: {color: '#92adcf'}, time: {color: '#92adcf', format: '◷ {value}'},
+        },
+      },
+      {
+        name: 'Petal', command: 'uv run pytest', prompt: 'classic', theme: 'light',
+        marker: '✦', markerColor: '#ac3677',
+        left: ['directory','git','python','status'], right: ['duration'],
+        styles: {
+          directory: {color: '#80295e', background: '#ffd9eb', format: ' {value} '},
+          git: {color: '#563e99', background: '#e7ddff', format: ' ⎇ {value} '},
+          python: {color: '#205d63', background: '#c9eee7', format: ' {text} '},
+          status: {color: '#b02545'}, duration: {color: '#805299'},
+        },
+      },
+      {
+        name: 'Relay', command: 'git add .', prompt: 'compact', theme: 'dark',
+        marker: '›', markerColor: '#b3f770',
+        left: ['directory','git','status'], right: [],
+        styles: {
+          directory: {color: '#131c35', background: '#92baff', format: ' {value} '},
+          git: {color: '#183728', background: '#b3f770', format: ' {value} '},
+          status: {color: '#ff8d91', format: '!{value}'},
+        },
+      },
+      {
+        name: 'Linen', command: 'ls -la', prompt: 'compact', theme: 'light',
+        marker: 'λ', markerColor: '#92551b',
+        left: ['directory','git','status'], right: [],
+        styles: {
+          directory: {color: '#16665a'}, git: {color: '#99551b', format: '({value})'},
+          status: {color: '#ae3042', format: '[{value}]'},
+        },
+      },
+      {
+        name: 'Forge', command: 'cargo test', prompt: 'classic', theme: 'dark',
+        marker: '»', markerColor: '#ffab72',
+        left: ['directory','git_detailed','git_state','rust','status'], right: ['duration'],
+        styles: {
+          directory: {color: '#ffab72', symbol: '◆'}, git_detailed: {color: '#ffe0a8', format: '[{value}]'},
+          git_state: {color: '#ffc26e'}, rust: {color: '#ff946e', symbol: 'rs'},
+          duration: {color: '#e6c49f'}, status: {color: '#ff7194'},
+        },
+      },
+      {
+        name: 'Harbor', command: 'kubectl get pods', prompt: 'classic', theme: 'dark',
+        marker: '→', markerColor: '#6ad9ff',
+        left: ['directory','status'], right: ['aws','aws_expiration','kubernetes'],
+        styles: {
+          directory: {color: '#6ad9ff'},
+          aws: {color: '#ffca76', format: '{value}'}, aws_expiration: {color: '#e9ba78'},
+          kubernetes: {color: '#90edda', format: '[{value}]'}, status: {color: '#ff819d'},
+        },
+      },
+      {
+        name: 'Graphite', command: 'make test', prompt: 'compact', theme: 'dark',
+        marker: '$', markerColor: '#f2f2f5',
+        left: ['directory','git','status'], right: [],
+        styles: {
+          directory: {color: '#f2f2f5'}, git: {color: '#a0a6b7', format: '· {value}'},
+          status: {color: '#ff92a9', format: '!{value}'},
+        },
+      },
+      {
+        name: 'Tidepool', command: 'npm run dev', prompt: 'classic', theme: 'light',
+        marker: '└─', markerColor: '#16716e',
+        left: ['directory','git','nodejs','status'], right: ['time'],
+        styles: {
+          directory: {color: '#16716e', format: '┌─ {value}'}, git: {color: '#4a52a1', symbol: '⑂'},
+          nodejs: {color: '#27682d', format: 'v{value}'}, time: {color: '#546880'},
+          status: {color: '#b32355'},
+        },
+      },
+    ];
+    const picker = document.querySelector('#module');
+    const placement = document.querySelector('#placement');
+    const active = document.querySelector('#active');
+    const fields = ['color', 'background', 'symbol', 'format'].map(id => document.getElementById(id));
+    const sides = {left: [], right: []};
+    let styles, selectedPreset, edited;
+    for (const id of Object.keys(samples)) picker.add(new Option(id.replaceAll('_', ' '), id));
+    function selectModule(id) {
+      picker.value = id;
+      placement.value = Object.keys(sides).find(side => sides[side].includes(id)) || 'off';
+      for (const field of fields) field.value = styles[id]?.[field.id] ?? '';
+    }
+    function move(delta) {
+      const list = sides[placement.value];
+      const i = list.indexOf(picker.value);
+      list.splice(i, 1);
+      list.splice(i + delta, 0, picker.value);
+      edited = true;
+      update();
+    }
+    document.querySelector('#earlier').onclick = () => move(-1);
+    document.querySelector('#later').onclick = () => move(1);
+    picker.oninput = () => selectModule(picker.value);
+    placement.oninput = () => {
+      const id = picker.value;
+      const opposite = id === 'git' ? 'git_detailed' : id === 'git_detailed' ? 'git' : '';
+      const target = sides[placement.value];
+      const index = target?.indexOf(opposite) ?? -1;
+      for (const list of Object.values(sides)) {
+        for (const key of [id, target && opposite]) {
+          if (list.includes(key)) list.splice(list.indexOf(key), 1);
+        }
+      }
+      if (target) target.splice(index < 0 ? target.length : index, 0, id);
+    };
+    function drawButtons(side) {
+      const row = document.createElement('div');
+      row.append(side === 'left' ? 'Left: ' : 'Right: ');
+      if (!sides[side].length) row.append('None');
+      for (const id of sides[side]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = id;
+        button.setAttribute('aria-pressed', String(picker.value === id));
+        button.onclick = () => { selectModule(id); update(); };
+        row.append(button);
+      }
+      active.append(row);
+    }
+
+    function drawSide(ids, element, model) {
+      for (const id of ids) {
+        if (id !== model.focus && (['root','ssh','duration','git_state'].includes(id) ||
+            (id === 'status' && !model.failed))) continue;
+        const [prefix, value] = samples[id];
+        const style = model.styles[id] || {};
+        const parts = {symbol: style.symbol ?? prefix, value, text: [prefix, value].filter(Boolean).join(' ')};
+        const span = document.createElement('span');
+        span.textContent = style.format
+          ? style.format.replace(/\{\{|\}\}|\{(symbol|value|text)\}/g, (token, key) => key ? parts[key] : token[0])
+          : [parts.symbol, value].filter(Boolean).join(' ');
+        if (model.prompt !== 'plain') {
+          if (style.color) span.style.color = style.color;
+          if (style.background) span.style.backgroundColor = style.background;
+        }
+        if (element.childNodes.length) element.append('  ');
+        element.append(span);
+      }
+    }
+
+    function render(container, model) {
+      container.className = `preview ${model.theme} ${model.prompt}`;
+      container.replaceChildren(terminal.content.cloneNode(true));
+      drawSide(model.left, container.querySelector('.left'), model);
+      drawSide(model.right, container.querySelector('.right'), model);
+      const marker = container.querySelector('.marker');
+      marker.classList.toggle('failed', !!model.failed);
+      marker.textContent = (model.marker || (model.ascii ? '>' : '❯')) + ' ';
+      if (!model.failed && model.markerColor && model.prompt !== 'plain') marker.style.color = model.markerColor;
+      container.querySelector('.command').textContent = model.command;
+    }
+
+    function applyPreset(preset) {
+      selectedPreset = preset;
+      edited = false;
+      sides.left = [...preset.left];
+      sides.right = [...preset.right];
+      styles = {...preset.styles};
+      settings.elements.prompt.value = preset.prompt;
+      settings.elements.theme.value = preset.theme;
+      settings.elements.ascii.checked = false;
+      customMarker.value = preset.marker || '';
+      markerColor.value = preset.markerColor || '';
+      selectModule('directory');
+      for (const card of gallery.children) {
+        card.setAttribute('aria-pressed', String(card.dataset.name === preset.name));
+      }
+      update();
+    }
+
+    for (const preset of presets) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'card';
+      card.dataset.name = preset.name;
+      card.dataset.layout = preset.prompt;
+      card.dataset.theme = preset.theme;
+      const layout = preset.prompt === 'compact' ? 'Inline' : 'Two lines';
+      card.setAttribute('aria-label', `${preset.name}, ${layout}, ${preset.theme}`);
+      const screen = document.createElement('span');
+      render(screen, preset);
+      const caption = document.createElement('span');
+      caption.className = 'caption';
+      caption.innerHTML = `<span class="name">${preset.name}</span><small>${layout}</small><span class="check"></span>`;
+      card.append(screen, caption);
+      card.onclick = () => applyPreset(preset);
+      gallery.append(card);
+    }
+    const filters = document.querySelectorAll('[data-filter]');
+    for (const button of filters) {
+      button.onclick = () => {
+        for (const filter of filters) filter.setAttribute('aria-pressed', String(button === filter));
+        const mode = button.dataset.filter;
+        for (const card of gallery.children) {
+          card.hidden = !['all', card.dataset.theme, card.dataset.layout].includes(mode);
+        }
+      };
+    }
+    document.querySelector('#reset').onclick = () => applyPreset(selectedPreset);
 
     function update() {
       const values = {};
@@ -110,16 +493,43 @@
           values[control.name] = control.type === 'checkbox' ? control.checked : control.value;
         }
       }
-      details.textContent = failed.checked ? 'main  exit 1' : 'main';
-      marker.classList.toggle('failed', failed.checked);
-      marker.textContent = values.ascii ? '> ' : '❯ ';
-      preview.className = `preview ${values.theme} ${values.prompt}`;
+      const side = sides[placement.value];
+      document.querySelector('#earlier').disabled = !side || side.indexOf(picker.value) === 0;
+      document.querySelector('#later').disabled = !side || side.indexOf(picker.value) === side.length - 1;
+      styles[picker.value] = Object.fromEntries(fields.filter(f => f.value).map(f => [f.id, f.value]));
+      for (const field of fields) field.disabled = !side;
+      values.prompt_modules = sides.left;
+      values.prompt_right = sides.right;
+      values.prompt_timeout_ms = Number(document.querySelector('#timeout').value);
+      active.replaceChildren();
+      drawButtons('left');
+      drawButtons('right');
+      if (customMarker.value) values.prompt_marker = customMarker.value;
+      if (markerColor.value) values.prompt_marker_color = markerColor.value;
+      document.querySelector('#selected').textContent = selectedPreset.name + (edited ? ' · Edited' : '');
+      document.querySelector('#window').className = `window ${values.theme}`;
+      render(preview, {
+        ...sides, styles, prompt: values.prompt, theme: values.theme, ascii: values.ascii,
+        marker: customMarker.value, markerColor: markerColor.value, command: selectedPreset.command,
+        failed: failed.checked, focus: picker.value,
+      });
       toml.value = Object.entries(values).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join('\n') + '\n';
+      for (const id of [...sides.left, ...sides.right]) {
+        const entries = Object.entries(styles[id] || {});
+        if (entries.length) toml.value += `prompt_styles.${id} = { ` +
+          entries.map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ') + ' }\n';
+      }
       copyStatus.textContent = '';
     }
 
-    settings.addEventListener('input', update);
-    document.querySelector('#copy').addEventListener('click', async () => {
+    settings.addEventListener('submit', event => event.preventDefault());
+    settings.addEventListener('input', event => {
+      if (event.target !== picker && event.target !== failed && event.target.id !== 'timeout'
+          && !['suggestions','completions','highlighting'].includes(event.target.name)) edited = true;
+      update();
+    });
+    let toast;
+    async function copy() {
       try {
         await navigator.clipboard.writeText(toml.value);
         copyStatus.textContent = 'TOML copied.';
@@ -128,8 +538,12 @@
         toml.select();
         copyStatus.textContent = 'TOML selected. Use your keyboard to copy it.';
       }
-    });
-    update();
+      clearTimeout(toast);
+      toast = setTimeout(() => { copyStatus.textContent = ''; }, 3000);
+    }
+    document.querySelector('#copy').onclick = copy;
+    document.querySelector('#copy-bottom').onclick = copy;
+    applyPreset(presets[0]);
   </script>
 </body>
 </html>

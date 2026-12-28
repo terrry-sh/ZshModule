@@ -4,52 +4,20 @@ use crate::{
     protocol::{self, Candidate, Outcome, Request, Response, Stage},
     syntax,
     terminal::visible,
+    worker::capture_bounded,
 };
 use std::{
     collections::BTreeSet,
     ffi::OsString,
-    io::Read,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 fn path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsString::from_vec(bytes.to_vec()))
 }
 fn capture(command: &mut Command) -> Result<Vec<u8>, Outcome> {
     capture_bounded(command, crate::protocol::MAX_FRAME - 1)
-}
-
-fn capture_bounded(command: &mut Command, max_bytes: usize) -> Result<Vec<u8>, Outcome> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Outcome::ToolUnavailable
-            } else {
-                Outcome::ProviderFailure
-            }
-        })?;
-    let mut bytes = vec![];
-    let result = child
-        .stdout
-        .take()
-        .unwrap()
-        .take(max_bytes as u64 + 1)
-        .read_to_end(&mut bytes);
-    if result.is_err() || bytes.len() > max_bytes {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(Outcome::InvalidData);
-    }
-    if child.wait().is_ok_and(|s| s.success()) {
-        Ok(bytes)
-    } else {
-        Err(Outcome::ProviderFailure)
-    }
 }
 
 // Preserve the first failure when a provider uses multiple bounded commands.
@@ -75,59 +43,12 @@ impl Discovery {
         self.capture(Command::new(program).args(args).current_dir(cwd))
     }
 }
-fn output(cwd: &Path, program: &str, args: &[&str]) -> Vec<u8> {
-    capture(
-        Command::new(program)
-            .args(args)
-            .current_dir(cwd)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_TERMINAL_PROMPT", "0"),
-    )
-    .unwrap_or_default()
-}
 fn lines(bytes: &[u8]) -> Vec<Vec<u8>> {
     bytes
         .split(|&b| b == b'\n')
         .filter(|s| !s.is_empty())
         .map(Vec::from)
         .collect()
-}
-pub fn git_prompt(cwd: &Path) -> String {
-    let bytes = output(
-        cwd,
-        "git",
-        &[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--untracked-files=no",
-        ],
-    );
-    let text = String::from_utf8_lossy(&bytes);
-    let mut branch = "";
-    let mut dirty = false;
-    let mut extra = String::new();
-    for line in text.lines() {
-        if let Some(b) = line.strip_prefix("# branch.head ") {
-            branch = b
-        } else if let Some(ab) = line.strip_prefix("# branch.ab ") {
-            if ab != "+0 -0" {
-                extra = format!(" {ab}")
-            }
-        } else if !line.starts_with('#') {
-            dirty = true
-        }
-    }
-    if branch.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "{}{}{}",
-            visible(branch.as_bytes()),
-            if dirty { " *" } else { "" },
-            extra
-        )
-    }
 }
 fn git_globals(c: &Context) -> Vec<OsString> {
     c.values
@@ -1655,8 +1576,8 @@ pub fn handle(r: Request, output: &mut impl std::io::Write) -> std::io::Result<(
         .is_err()
     {
         response.outcome = Outcome::InvalidData;
-    } else if r.kind == "git" {
-        response.text = git_prompt(&path(&r.cwd));
+    } else if let Some(fetch) = crate::prompt::probe(&r.kind) {
+        response.text = fetch(&path(&r.cwd));
     } else if matches!(
         r.kind.as_str(),
         "command-check" | "redirection-check" | "highlight-check"

@@ -65,9 +65,11 @@ This creates `$XDG_CONFIG_HOME/rzsh/config.toml` (default
 supported binding overrides. `rzsh-config reload` validates changes and keeps
 the last good configuration on failure. `rzsh-config show` prints active settings.
 
-For a browser preview, run `./target/bin/rzsh configure` (or `rzsh configure`
-from a bundle). The offline form starts with the defaults and generates TOML
-for the prompt, theme, ASCII marker, suggestions, highlighting and completions.
+Run `./target/bin/rzsh configure` (or `rzsh configure` from a bundle) to open
+the offline [prompt gallery](docs/PROMPT.md#prompt-gallery). Choose from nine
+designs, preview success and failure, and adjust the colors, symbols and
+modules on either side. The page starts with the defaults and generates TOML
+for the prompt, worker timeout, suggestions, highlighting and completions.
 Copy the settings you want into `config.toml`, replacing matching keys or adding
 them before the first table, then run `rzsh-config reload`. `rzsh doctor` shows
 your config directory. Use `rzsh configure --print-path` to locate the page
@@ -143,6 +145,25 @@ commands taking at least one second, root and SSH indicators. Set `prompt` to
 `"plain"` (two rows without prompt color). Classic and Compact use light/dark
 accents and a red marker after failure. `ascii = true` uses `>`. Wide input wraps;
 long prompt headers and menu descriptions are clipped to the terminal width.
+
+For a development prompt, set these top-level keys in `config.toml` and run
+`rzsh-config reload`:
+
+```toml
+prompt_modules = ["directory", "git_detailed", "git_state", "python", "rust", "root", "ssh", "status"]
+prompt_right = ["aws", "aws_expiration", "kubernetes", "jobs", "duration", "time"]
+prompt_timeout_ms = 1000
+prompt_styles.git_detailed = { color = "green", symbol = "git" }
+prompt_styles.aws = { color = "#f5ad42", format = "[{value}]" }
+```
+
+Each list sets display order. Add `git_metrics`, `rust_toolchain`, `package`,
+`nodejs`, `go`, `docker`, `sudo`, `shlvl`, `battery` or `os` on either side.
+Git, tool versions and cloud context lookups update independently while you type.
+See [prompt modules](docs/PROMPT.md) for detection, Git symbols, timeouts and
+how to add a background module. The [Starship comparison](docs/STARSHIP_COMPARISON.md)
+maps the full module catalog to rzsh and suggests what to support next.
+
 `rzsh-probe --json 'echo )'` exposes parse diagnostics for development tools.
 Highlighting underlines unfinished simple quotes, clearly missing literal
 commands, and clearly invalid literal redirection targets on the primary

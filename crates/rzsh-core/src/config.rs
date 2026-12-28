@@ -19,6 +19,14 @@ pub enum PromptPreset {
 pub struct Config {
     pub theme: String,
     pub prompt: PromptPreset,
+    pub prompt_modules: Vec<crate::prompt::Module>,
+    pub prompt_right: Vec<crate::prompt::Module>,
+    pub prompt_styles: BTreeMap<crate::prompt::Module, crate::prompt::Style>,
+    pub prompt_marker: Option<String>,
+    pub prompt_marker_color: Option<String>,
+    pub aws_profile_aliases: BTreeMap<String, String>,
+    pub aws_region_aliases: BTreeMap<String, String>,
+    pub prompt_timeout_ms: u64,
     pub ascii: bool,
     pub suggestions: bool,
     pub highlighting: bool,
@@ -48,6 +56,14 @@ impl Default for Config {
         Self {
             theme: "dark".into(),
             prompt: PromptPreset::default(),
+            prompt_modules: crate::prompt::DEFAULT_MODULES.to_vec(),
+            prompt_right: vec![],
+            prompt_styles: BTreeMap::new(),
+            prompt_marker: None,
+            prompt_marker_color: None,
+            aws_profile_aliases: BTreeMap::new(),
+            aws_region_aliases: BTreeMap::new(),
+            prompt_timeout_ms: 1000,
             ascii: false,
             suggestions: true,
             highlighting: true,
@@ -65,6 +81,7 @@ impl Default for Config {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        crate::prompt::validate(self)?;
         crate::providers::Provider::validate_disabled(&self.disabled_completion_providers)?;
         crate::completion_rules::validate(&self.completion_rules)?;
         if !["substring", "fuzzy"].contains(&self.history_match.as_str()) {
@@ -276,6 +293,14 @@ fn provider_help(c: &Config) -> String {
             .into(),
     );
     lines.push("Git prompt discovery is separate from completion controls.".into());
+    lines.push("Use prompt_modules (left) and prompt_right for directory, git or git_detailed, git_state, git_metrics, python, rust, rust_toolchain, package, nodejs, go, aws, aws_expiration, kubernetes, docker, jobs, sudo, shlvl, battery, os, time, root, ssh, status, duration.".into());
+    lines.push(
+        "Set [prompt_styles.NAME] color, background, symbol and format (e.g. \"{symbol} {value}\").".into(),
+    );
+    lines.push(format!(
+        "Prompt worker timeout: {} ms (prompt_timeout_ms).",
+        c.prompt_timeout_ms
+    ));
     lines.push("Use [[completion_rules]] in config.toml for custom literal candidates.".into());
     lines.join("\n")
 }

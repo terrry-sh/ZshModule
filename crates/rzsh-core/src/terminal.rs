@@ -1,5 +1,6 @@
 //! Terminal ownership is scoped to one editor request. Zsh retains signals/jobs.
 use crate::config::PromptPreset;
+use crate::prompt::Header;
 use std::{
     collections::VecDeque,
     io,
@@ -366,8 +367,10 @@ fn input_display(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 /// A complete immutable view of the current editor state.
 #[derive(Clone, Copy)]
 pub struct Frame<'a> {
-    pub header: &'a str,
+    pub header: &'a Header,
+    pub right: &'a Header,
     pub marker: &'a str,
+    pub marker_color: Option<&'a str>,
     pub prompt: PromptPreset,
     pub prompt_failed: bool,
     pub bytes: &'a [u8],
@@ -444,8 +447,9 @@ impl Frame<'_> {
         } else {
             "\x1b[90m"
         };
-        let mut marker_color = "";
-        if !self.header.is_empty() {
+        let has_header = !self.header.text.is_empty() || !self.right.text.is_empty();
+        let mut inline_right = None;
+        if has_header {
             let header_color = match (self.prompt, self.light) {
                 (PromptPreset::Plain, _) => "",
                 (PromptPreset::Compact, true) => "\x1b[1;38;5;23m",
@@ -456,32 +460,54 @@ impl Frame<'_> {
             // Reserve a separator, the marker and some space to start typing.
             let compact_width = width.saturating_sub(2 + self.marker.width() + 8);
             let inline = self.prompt == PromptPreset::Compact && compact_width >= 8;
-            // Clip plain text first: styling must not count toward cell width.
-            let header = clipped(
-                self.header,
-                if inline { compact_width } else { width },
-                true,
-            );
-            lines[0].push_str(header_color);
-            lines[0].push_str(&header);
-            if !header_color.is_empty() {
-                lines[0].push_str("\x1b[0m");
-            }
-            if inline {
-                lines[0].push_str("  ");
-                column = header.width() + 2;
+            // Reserve space for the right side before styling. Compact draws
+            // it only if the entire draft and suggestion leave a clear gap.
+            let budget = if inline { compact_width } else { width };
+            let left_min = self.header.text.width().min(8);
+            let gap = if left_min == 0 { 0 } else { 2 };
+            let right_budget = budget.saturating_sub(left_min + gap);
+            let right = if right_budget == 0 || (inline && self.right.text.width() > right_budget) {
+                String::new()
             } else {
+                clipped(&self.right.text, right_budget, true)
+            };
+            let reserved = if right.is_empty() {
+                0
+            } else {
+                right.width() + gap
+            };
+            let header = clipped(&self.header.text, budget - reserved, true);
+            lines[0].push_str(&self.header.paint(&header, header_color));
+            if inline {
+                if !header.is_empty() {
+                    lines[0].push_str("  ");
+                    column = header.width() + 2;
+                }
+                if !right.is_empty() {
+                    inline_right = Some((
+                        width - right.width(),
+                        self.right.paint(&right, header_color),
+                    ));
+                }
+            } else {
+                if !right.is_empty() {
+                    lines[0].push_str(&" ".repeat(width - header.width() - right.width()));
+                    lines[0].push_str(&self.right.paint(&right, header_color));
+                }
                 lines.push(String::new());
             }
-            if self.prompt != PromptPreset::Plain {
-                marker_color = match (self.light, self.prompt_failed) {
-                    (true, true) => "\x1b[1;38;5;124m",
-                    (true, false) => "\x1b[1;38;5;22m",
-                    (false, true) => "\x1b[1;38;5;204m",
-                    (false, false) => "\x1b[1;38;5;114m",
-                };
-            }
         }
+        let marker_color =
+            if self.prompt == PromptPreset::Plain || (!has_header && self.marker_color.is_none()) {
+                ""
+            } else {
+                match (self.light, self.prompt_failed) {
+                    (true, true) => "\x1b[1;38;5;124m",
+                    (false, true) => "\x1b[1;38;5;204m",
+                    (true, false) => self.marker_color.unwrap_or("\x1b[1;38;5;22m"),
+                    (false, false) => self.marker_color.unwrap_or("\x1b[1;38;5;114m"),
+                }
+            };
         append(&mut lines, &mut column, width, self.marker, marker_color);
         let bounds = crate::buffer::grapheme_boundaries(self.bytes);
         let tokens = if self.highlight {
@@ -559,6 +585,13 @@ impl Frame<'_> {
             &visible(self.suggestion),
             muted,
         );
+        if let Some((start, right)) = inline_right
+            && lines.len() == 1
+            && column + 2 <= start
+        {
+            lines[0].push_str(&" ".repeat(start - column));
+            lines[0].push_str(&right);
+        }
         for entry in self.menu.iter().take(8) {
             lines.push(String::new());
             column = 0;
@@ -667,11 +700,14 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    static EMPTY: Header = Header::EMPTY;
     fn frame(bytes: &[u8], cursor: usize) -> Frame<'_> {
         Frame {
             diagnostic: None,
-            header: "",
+            header: &EMPTY,
+            right: &EMPTY,
             marker: "> ",
+            marker_color: None,
             prompt: Default::default(),
             prompt_failed: false,
             bytes,
@@ -720,7 +756,9 @@ mod tests {
     fn header_and_menu_stay_one_row_each() {
         let rows = ["A very long completion description".into()];
         let mut f = frame(b"x", 1);
-        f.header = "/a/very/long/directory  exit 1";
+        let mut header = Header::default();
+        header.text = "/a/very/long/directory  exit 1".into();
+        f.header = &header;
         f.menu = &rows;
         let l = f.layout(15);
         assert_eq!(l.lines.len(), 3);
@@ -746,16 +784,42 @@ mod tests {
     #[test]
     fn prompt_presets_keep_cursor_cells_and_leave_continuation_markers_alone() {
         let mut f = frame(b"x", 1);
-        f.header = "~/界";
+        let mut header = Header::default();
+        header.text = "~/界".into();
+        f.header = &header;
         f.prompt = PromptPreset::Compact;
         assert_eq!(f.layout(40).caret, (0, 9));
         assert_eq!(f.layout(12).caret, (1, 3));
         f.prompt = PromptPreset::Plain;
         assert_eq!(f.layout(40).lines, ["~/界", "> x"]);
         f.prompt = PromptPreset::Compact;
-        f.header = "";
+        f.header = &EMPTY;
         f.marker = "quote> ";
         assert_eq!(f.layout(40).lines, ["quote> x"]);
+    }
+    #[test]
+    fn right_side_yields_to_input_and_never_moves_the_cursor() {
+        let mut left = Header::default();
+        left.text = "界".into();
+        let mut right = Header::default();
+        right.text = "12:34".into();
+        let mut f = frame(b"x", 1);
+        f.header = &left;
+        f.right = &right;
+        f.prompt = PromptPreset::Plain;
+        for width in 2..40 {
+            let layout = f.layout(width);
+            assert!(layout.lines[0].width() < width);
+        }
+        let layout = f.layout(24);
+        assert_eq!(layout.lines[0].width(), 23);
+        assert!(layout.lines[0].ends_with("12:34"));
+        f.prompt = PromptPreset::Compact;
+        assert_eq!(f.layout(24).caret, (0, 7));
+        assert!(f.layout(24).lines[0].contains("12:34"));
+        f.suggestion = b"0123456789";
+        assert!(!f.layout(24).lines[0].contains("12:34"));
+        assert_eq!(f.layout(24).caret, (0, 7));
     }
     #[test]
     fn control_bytes_cannot_become_terminal_sequences() {

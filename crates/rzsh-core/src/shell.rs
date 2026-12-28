@@ -15,6 +15,7 @@ pub enum Value {
     Variables = 6,
     Path = 7,
     CdPath = 8,
+    Jobs = 9,
 }
 
 pub trait Host {

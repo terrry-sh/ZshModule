@@ -73,6 +73,7 @@ mod_export size_t
 rzsh_host_value(int key, int index, unsigned char *out, size_t cap)
 {
     const char *s = "";
+    char jobs_buf[DIGBUFSIZE];
     char *copy;
     int len;
     Histent he;
@@ -103,6 +104,17 @@ rzsh_host_value(int key, int index, unsigned char *out, size_t cap)
             }
             if (entry && *entry)
                 s = **entry ? *entry : ".";
+        }
+    } else if (key == 9) {
+        /* Count visible pipelines, not processes or editor workers. */
+        int j, count = 0;
+        for (j = 1; j <= maxjob; j++)
+            if (jobtab[j].stat && jobtab[j].procs &&
+                !(jobtab[j].stat & (STAT_NOPRINT | STAT_DONE)))
+                count++;
+        if (count) {
+            snprintf(jobs_buf, sizeof(jobs_buf), "%d", count);
+            s = jobs_buf;
         }
     } else if (key == 3) s = getsparam("RZSH_DURATION");
     else if (key == 4) s = context_prompt;

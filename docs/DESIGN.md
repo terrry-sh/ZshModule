@@ -118,7 +118,7 @@ successful edits reset vertical column preference. New CRLF joins clamp cursor
 placement to a safe grapheme boundary. No operation submits input or infers
 indentation/shell grammar. See [F8b's rules](FEATURES.md#f8b-atomic-logical-line-operations).
 
-The first prompt is two lines, directory and Git context above an input marker.
+The default prompt is two lines, directory and Git context above an input marker.
 It adds nonzero status, duration of at least one second, root and SSH indicators.
 No special font is required. Dark/light palettes and an ASCII marker are
 configurable. Terminal colors use ANSI escapes; full Kitty protocol negotiation,
@@ -155,7 +155,12 @@ discovery. Responses carry replacement ranges, insertion
 bytes, labels, descriptions and candidate kinds. Selection replaces a token,
 using Zsh-safe quoting, rather than concatenating executable source.
 
-Worker pipes are nonblocking in the editor. A request has a one-second deadline.
+Worker pipes are nonblocking in the editor. Completion and highlighting have
+a one-second deadline. [Prompt modules](PROMPT.md) use a separate client per
+background lookup and a configurable deadline (one second by default). Their
+requests carry the prompt directory and a fixed kind, with empty draft,
+symbol and completion-policy lists. The initial frame uses only local values.
+Later replies update ordered slots without taking over the completion client.
 Cancellation kills the worker process group, including provider descendants.
 Escape and Ctrl-G both cancel a pending completion. Nonblocking setup errors
 retire the child. Reads assemble exactly one bounded frame, preserving a complete
@@ -163,8 +168,8 @@ reply even if the worker exits immediately afterward. Malformed/truncated replie
 retire the worker; the next request starts a fresh child. Fragmented replies and
 interrupted system calls are tolerated.
 A changed input/cursor invalidates stale results; protocol/version/ID mismatches
-are discarded. Provider failures leave editing operational. Git status is
-asynchronous and tied to the prompt's directory.
+are discarded. Provider failures leave editing operational. Each primary prompt
+owns its pending probes; ending the prompt drops them, including on Ctrl-C.
 
 Providers run explicit argument arrays, with no evaluation of the input buffer.
 Cargo metadata is offline and excludes dependency resolution. Git status avoids

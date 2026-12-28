@@ -12,6 +12,7 @@ pub mod history;
 mod history_picker;
 mod make_completion;
 mod npm_completion;
+pub mod prompt;
 pub mod protocol;
 pub mod providers;
 pub mod recent_directories;

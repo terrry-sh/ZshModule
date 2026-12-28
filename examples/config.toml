@@ -1,6 +1,21 @@
 # Optional settings. Missing values use the same defaults as this example.
 theme = "dark" # dark or light
 prompt = "classic" # classic, compact, or plain
+# Ordered header. Omit a module to disable it; two empty lists show just the marker.
+prompt_modules = ["directory", "git", "root", "ssh", "status", "duration"]
+prompt_right = []
+# Development example (replace both lines above; choose git OR git_detailed):
+# prompt_modules = ["directory", "git_detailed", "git_state", "git_metrics", "package", "python", "rust", "rust_toolchain", "nodejs", "go", "root", "ssh", "status"]
+# prompt_right = ["aws", "aws_expiration", "kubernetes", "docker", "jobs", "sudo", "shlvl", "battery", "os", "duration", "time"]
+# prompt_marker = "λ"
+# prompt_marker_color = "#63e6c3"
+# prompt_styles.directory = { color = "#131c35", background = "#92baff", format = " {value} " }
+# prompt_styles.git_detailed = { color = "green", symbol = "git" }
+# prompt_styles.python = { color = "#ffcf50", symbol = "Py", format = "{symbol} {value}" }
+# prompt_styles.kubernetes = { color = "cyan", format = "[{value}]" }
+# aws_profile_aliases = { production = "PROD" }
+# aws_region_aliases = { us-west-2 = "oregon" }
+prompt_timeout_ms = 1000 # Per background module, 1–5000 ms
 ascii = false
 suggestions = true
 highlighting = true

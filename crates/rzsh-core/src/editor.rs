@@ -1,6 +1,7 @@
 use crate::{
     buffer::Buffer,
     config,
+    prompt::Prompt,
     protocol::{Candidate, Request},
     shell::{Host, Value},
     syntax,
@@ -201,31 +202,6 @@ fn suggestion<'a>(b: &Buffer, history: &'a [Vec<u8>]) -> &'a [u8] {
         .find(|h| h.starts_with(&b.bytes) && h.len() > b.bytes.len())
         .map_or(&[], |h| &h[b.bytes.len()..])
 }
-fn prompt(cwd: &[u8], home: &[u8], git: &str, status: i32, duration: f64) -> String {
-    let path = if !home.is_empty() && (cwd == home || cwd.starts_with(&[home, b"/"].concat())) {
-        format!("~{}", visible(&cwd[home.len()..]))
-    } else {
-        visible(cwd)
-    };
-    let mut out = path;
-    if !git.is_empty() {
-        out.push_str("  ");
-        out.push_str(git)
-    }
-    if unsafe { libc::geteuid() } == 0 {
-        out.push_str("  root")
-    }
-    if std::env::var_os("SSH_CONNECTION").is_some() {
-        out.push_str("  ssh")
-    }
-    if status != 0 {
-        out.push_str(&format!("  exit {status}"))
-    }
-    if duration >= 1.0 {
-        out.push_str(&format!("  {duration:.1}s"))
-    }
-    out
-}
 fn normalize_paste(bytes: &[u8]) -> Vec<u8> {
     bytes
         .iter()
@@ -343,10 +319,11 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     let mut render = Renderer::default();
     let mut b = Buffer::default();
     let mut kill = Vec::new();
-    let mut git = String::new();
-    if context == 0 && worker.request(&request(id, "git", &b, &cfg)).is_ok() {
-        pending = Some((id, vec![], 0, "git"));
-    }
+    let mut prompt = if context == 0 {
+        Prompt::new(&cfg, cwd, home, status, duration)
+    } else {
+        Prompt::default()
+    };
     let mut history = if flags & 1 != 0 {
         history_snapshot(host)
     } else {
@@ -383,12 +360,17 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
     let mut dimensions = tty.dimensions();
     let mut edit_time = Instant::now();
     let mut auto_requested = vec![];
-    let marker = if context == 0 {
-        if cfg.ascii {
+    let primary_marker = |cfg: &config::Config| {
+        if let Some(symbol) = &cfg.prompt_marker {
+            format!("{symbol} ")
+        } else if cfg.ascii {
             "> ".into()
         } else {
             "❯ ".into()
         }
+    };
+    let mut marker = if context == 0 {
+        primary_marker(&cfg)
     } else {
         visible(&host.value(Value::ContextPrompt, 0))
     };
@@ -412,7 +394,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         {
             // A reload can run inside a host trap while this editor is active.
             // Retire old discovery before polling it or displaying its results.
-            if pending.as_ref().is_some_and(|p| p.3 != "git") {
+            if pending.is_some() {
                 worker.cancel();
                 pending = None;
             }
@@ -440,6 +422,37 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         }
         if events & 1 != 0 {
             // Traps may change Zsh's names, PATH or working directory.
+            if context == 0 {
+                let current = config::current();
+                marker = primary_marker(&current);
+                cfg.prompt = current.prompt;
+                cfg.theme = current.theme;
+                let directory = host.value(Value::Cwd, 0);
+                if prompt.cwd != directory
+                    || cfg.prompt_modules != current.prompt_modules
+                    || cfg.prompt_right != current.prompt_right
+                    || cfg.prompt_styles != current.prompt_styles
+                    || cfg.prompt_marker_color != current.prompt_marker_color
+                    || cfg.aws_profile_aliases != current.aws_profile_aliases
+                    || cfg.aws_region_aliases != current.aws_region_aliases
+                    || cfg.prompt_timeout_ms != current.prompt_timeout_ms
+                {
+                    cfg.prompt_modules = current.prompt_modules;
+                    cfg.prompt_right = current.prompt_right;
+                    cfg.prompt_styles = current.prompt_styles;
+                    cfg.prompt_marker_color = current.prompt_marker_color;
+                    cfg.aws_profile_aliases = current.aws_profile_aliases;
+                    cfg.aws_region_aliases = current.aws_region_aliases;
+                    cfg.prompt_timeout_ms = current.prompt_timeout_ms;
+                    prompt = Prompt::new(
+                        &cfg,
+                        &directory,
+                        &host.value(Value::Home, 0),
+                        status,
+                        duration,
+                    );
+                }
+            }
             checked_draft.clear();
             live_diagnostics.clear();
             if pending.as_ref().is_some_and(|p| p.3 == "highlight") {
@@ -463,10 +476,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
             && let Some((expected, bytes, cursor, purpose)) = pending.take()
             && response.id == expected
         {
-            if purpose == "git" {
-                git = response.text;
-                dirty = true
-            } else if purpose == "highlight" {
+            if purpose == "highlight" {
                 if bytes == b.bytes
                     && response.outcome == crate::protocol::Outcome::Success
                     && response.error.is_none()
@@ -700,11 +710,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         } else if let Some((_, diagnostic)) = &inspection {
             rows.push(diagnostic.row());
         }
-        let header = if context == 0 {
-            prompt(cwd, home, &git, status, duration)
-        } else {
-            String::new()
-        };
+        dirty |= prompt.tick(&cfg, host);
         let completion_visible = !action_menu && !menu.is_empty() && !choices.is_empty();
         if dirty {
             // Collapse queued keystrokes into a frame, while regularly painting
@@ -714,8 +720,10 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 || painted.elapsed() >= Duration::from_millis(8)
             {
                 let frame = Frame {
-                    header: &header,
+                    header: &prompt.header,
+                    right: &prompt.right,
                     marker: &marker,
+                    marker_color: prompt.marker_color.as_deref(),
                     prompt: cfg.prompt,
                     prompt_failed: status != 0,
                     bytes: &b.bytes,
@@ -744,6 +752,10 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                 dirty = false;
                 painted = Instant::now();
             }
+        }
+        if prompt.poll(&cfg) {
+            dirty = true;
+            continue;
         }
         let mut key = match tty.key() {
             Ok(Some(k)) => {
@@ -1028,8 +1040,10 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                     render.draw(
                         &tty,
                         &Frame {
-                            header: &header,
+                            header: &prompt.header,
+                            right: &prompt.right,
                             marker: &marker,
+                            marker_color: prompt.marker_color.as_deref(),
                             prompt: cfg.prompt,
                             prompt_failed: status != 0,
                             bytes: &b.bytes,
@@ -1216,7 +1230,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
                     notice = "Completion worker unavailable".into()
                 }
             }
-            Key::Escape | Key::Ctrl(7) if pending.as_ref().is_some_and(|p| p.3 != "git") => {
+            Key::Escape | Key::Ctrl(7) if pending.is_some() => {
                 worker.cancel();
                 pending = None;
             }
@@ -1224,7 +1238,7 @@ pub fn read(host: &impl Host, fd: i32, context: i32, flags: i32, status: i32) ->
         }
         if old_bytes != b.bytes {
             edit_time = Instant::now();
-            if pending.as_ref().is_some_and(|p| p.3 != "git") {
+            if pending.is_some() {
                 worker.cancel();
                 pending = None;
             }
