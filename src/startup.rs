@@ -108,23 +108,14 @@ fn dispatch(cmd: &[u8], arg: Option<&[u8]>, argc: i32) -> io::Result<i32> {
                 eprintln!("Usage: rzsh configure [--print-path]");
                 return Ok(2);
             }
+            if arg.is_none() {
+                return crate::configure::run(config.join("config.toml"));
+            }
             let page =
                 directory("RZSH_CACHE_DIR", "XDG_CACHE_HOME", ".cache").join("configure.html");
             fs::create_dir_all(page.parent().unwrap())?;
             fs::write(&page, include_bytes!("../examples/configure.html"))?;
-            if arg.is_some() {
-                println!("{}", page.display())
-            } else {
-                return Ok(Command::new(if cfg!(target_os = "macos") {
-                    "open"
-                } else {
-                    "xdg-open"
-                })
-                .arg(page)
-                .status()?
-                .code()
-                .unwrap_or(1));
-            }
+            println!("{}", page.display())
         }
         b"doctor" => return doctor(config, state, arg == Some(b"--json")),
         b"help" | b"--help" => println!(

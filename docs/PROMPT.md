@@ -1,7 +1,7 @@
 # Development prompts
 
 Set `prompt_modules` at the top level of `config.toml`, or use `rzsh configure`
-to preview a selection and copy the generated TOML. Run `rzsh-config reload` to
+to preview and save your settings. Run `rzsh-config reload` to
 apply it and `rzsh-config show` to check the active configuration.
 
 ```toml
@@ -40,28 +40,47 @@ clip from the left. Put important context near the end of each list.
 
 ## Prompt gallery
 
-Run `rzsh configure` to compare live examples. Select a card to load its
+Run `rzsh configure` to compare live examples. Filter by **Single line** for
+compact layouts or **Two lines** for a separate header. Select a card to load its
 settings, then customize the layout or individual modules. **Reset** restores
 the selected design. The **Failed command** switch only affects the preview.
 Changing designs keeps the editor preferences and timeout.
 
-| Design | Best for |
+| Single line | Best for |
+|---|---|
+| Relay | Compact blue directory and lime branch blocks |
+| Linen | Light inline prompt with a copper lambda |
+| Graphite | Understated gray inline prompt with a dollar marker |
+| Ember | Detailed Git changes in warm brackets and elapsed time on the right |
+| Seaglass | Mint directory badge with the Git branch on the right |
+| Blink | Just a double chevron and a clock unless a command fails |
+| Circuit | Node.js version badge with the Git branch on the right |
+| Blueprint | Blue path brackets, Go version and elapsed time |
+| Iris | Lavender path and pink Python environment |
+| Fieldnote | Job count and battery level on the right |
+| Beacon | SSH and root badges with the operating system on the right |
+| Punch | Bold magenta Git branch before the path |
+
+| Two lines | Best for |
 |---|---|
 | Classic | Default two-line prompt with Git summary |
 | Aurora | Mint connected lines, lavender Git details and a clock |
 | Petal | Light pink, lilac and teal blocks with Python context |
-| Relay | Compact blue directory and lime branch blocks |
-| Linen | Light inline prompt with a copper lambda |
 | Forge | Rust version, Git operations and warm amber accents |
 | Harbor | AWS profile, session expiry and Kubernetes on the right |
-| Graphite | Understated gray inline prompt with a dollar marker |
 | Tidepool | Light connected lines, Node.js and a clock |
 
-The gallery exports ordinary settings, not new `prompt` names. Replace prior
-prompt settings (including old `prompt_styles` entries) with the copied TOML
-and run `rzsh-config reload`. The terminal controls its own background, font
-and glyph widths. Choose a design that matches your terminal's light or dark
-background. Only modules with data appear in the shell.
+**Save to current config** writes the prompt, theme, timeout, suggestions,
+highlighting and completions to your active `config.toml`. It creates the file
+if needed and preserves other settings such as keybindings and abbreviations.
+If the file changes while you edit, refresh the page to load those changes
+before saving. Press Ctrl-C to stop the local server, then run `rzsh-config reload`.
+
+For manual edits, **Copy TOML** exports ordinary settings, not new `prompt`
+names. Replace prior prompt settings (including old `prompt_styles` entries)
+with the copied TOML before the first table. The terminal controls its own
+background, font and glyph widths. Choose a design that matches your terminal's
+light or dark background. Only modules with data appear in the shell.
 
 ## Symbols, formats and colors
 

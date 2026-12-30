@@ -66,14 +66,18 @@ supported binding overrides. `rzsh-config reload` validates changes and keeps
 the last good configuration on failure. `rzsh-config show` prints active settings.
 
 Run `./target/bin/rzsh configure` (or `rzsh configure` from a bundle) to open
-the offline [prompt gallery](docs/PROMPT.md#prompt-gallery). Choose from nine
-designs, preview success and failure, and adjust the colors, symbols and
-modules on either side. The page starts with the defaults and generates TOML
-for the prompt, worker timeout, suggestions, highlighting and completions.
-Copy the settings you want into `config.toml`, replacing matching keys or adding
-them before the first table, then run `rzsh-config reload`. `rzsh doctor` shows
-your config directory. Use `rzsh configure --print-path` to locate the page
-without opening a browser. The workflow is inspired by
+the local [prompt gallery](docs/PROMPT.md#prompt-gallery). Choose from 12
+single-line and six two-line designs, preview success and failure, and adjust
+the colors, symbols and modules on either side. The page loads your current
+settings or the defaults if there is no file. **Save to current config**
+validates and updates `config.toml`
+while keeping unrelated settings. Press Ctrl-C in the terminal when done, then
+run `rzsh-config reload` in each open rzsh session.
+
+The configurator listens only on loopback and stops after 30 minutes of
+inactivity. `rzsh configure --print-path` prints the path to a standalone
+page that starts from defaults and supports **Copy TOML** without running a
+server. The workflow is inspired by
 [fish_config](https://fishshell.com/docs/current/cmds/fish_config.html).
 
 Optional shell setup goes in `init.zsh` beside `config.toml`. It uses ordinary

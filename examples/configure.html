@@ -42,7 +42,8 @@
     :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
     .primary { background: #5445da; color: white; border-color: #5445da; }
     .primary:hover { background: #4537c4; }
-    .primary svg { width: 1.1rem; height: 1.1rem; }
+    button svg { width: 1.1rem; height: 1.1rem; }
+    button[hidden] { display: none; }
     .live { z-index: 1; padding: 1.4rem 0 .75rem; background: var(--paper); }
     @media (min-height: 690px) and (min-width: 600px) {
       .live { position: sticky; top: 0; }
@@ -115,7 +116,9 @@
     #active button { font: .84rem var(--mono); padding: .28rem .6rem; }
     #active + p { margin: .9rem 0; }
     textarea { resize: vertical; margin: 1rem 0; line-height: 1.6; }
-    #copy-status { position: fixed; bottom: 2rem; right: 4%; background: #34314e; color: white; padding: .65rem 1rem; border-radius: 9px; z-index: 2; }
+    #copy-status { position: fixed; bottom: 2rem; right: 4%; background: #34314e; color: white; padding: .65rem 1rem; border-radius: 9px; z-index: 2; max-width: min(92%, 34rem); }
+    #copy-status, #toml-help, #load-error { overflow-wrap: anywhere; }
+    #load-error:not(:empty) { padding-top: 1rem; }
     #copy-status:empty { display: none; }
     @media (max-width: 980px) {
       #gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -140,10 +143,12 @@
       <div class="actions">
         <a class="link" href="#output">View TOML</a>
         <button type="button" class="primary" id="copy"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M4 14a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2"/></svg>Copy TOML</button>
+        <button type="button" class="primary save" id="save" hidden>Save to current config</button>
       </div>
     </nav>
   </header>
   <main>
+    <p id="load-error" role="alert"></p>
     <form id="settings" class="settings">
       <section class="live" aria-label="Live prompt preview">
         <div class="window dark" id="window">
@@ -165,7 +170,8 @@
           <button type="button" data-filter="all" aria-pressed="true">All</button>
           <button type="button" data-filter="dark" aria-pressed="false">Dark</button>
           <button type="button" data-filter="light" aria-pressed="false">Light</button>
-          <button type="button" data-filter="compact" aria-pressed="false">Inline</button>
+          <button type="button" data-filter="compact" aria-pressed="false">Single line</button>
+          <button type="button" data-filter="classic" aria-pressed="false">Two lines</button>
         </div>
       </div>
       <div id="gallery" role="group" aria-label="Prompt presets"></div>
@@ -245,11 +251,15 @@
       <p id="toml-help">This offline page starts from defaults. Replace previous prompt settings and matching keys
         in <code>config.toml</code> before the first <code>[table]</code>, then run <code>rzsh-config reload</code>.</p>
       <textarea id="toml" rows="10" readonly spellcheck="false" aria-describedby="toml-help"></textarea>
-      <button type="button" class="primary" id="copy-bottom">Copy TOML</button>
+      <div class="actions">
+        <button type="button" class="primary" id="copy-bottom">Copy TOML</button>
+        <button type="button" class="primary save" id="save-bottom" hidden>Save to current config</button>
+      </div>
       <span id="copy-status" role="status"></span>
     </section>
     <noscript>Enable JavaScript in this page to preview settings and generate TOML.</noscript>
   </main>
+  <!--rzsh-session-->
   <script>
     const settings = document.querySelector('#settings');
     const failed = document.querySelector('#failed');
@@ -355,6 +365,88 @@
           status: {color: '#b32355'},
         },
       },
+      {
+        name: 'Ember', command: 'git diff', prompt: 'compact', theme: 'dark',
+        marker: '»', markerColor: '#ff9266',
+        left: ['directory','git_detailed','status'], right: ['duration'],
+        styles: {
+          directory: {color: '#ffd397'}, git_detailed: {color: '#ff9266', format: '[{value}]'},
+          status: {color: '#ff7b94', format: '×{value}'}, duration: {color: '#d4a88a'},
+        },
+      },
+      {
+        name: 'Seaglass', command: 'ls -a', prompt: 'compact', theme: 'light',
+        marker: '→', markerColor: '#006e65',
+        left: ['directory','status'], right: ['git'],
+        styles: {
+          directory: {color: '#075650', background: '#c2f4e9', format: ' {value} '},
+          git: {color: '#33658d', format: '⑂ {value}'}, status: {color: '#b71b43'},
+        },
+      },
+      {
+        name: 'Blink', command: 'pwd', prompt: 'compact', theme: 'dark',
+        marker: '❯❯', markerColor: '#e6a0ff',
+        left: ['status'], right: ['time'],
+        styles: {
+          status: {color: '#ff859f', format: '!{value}'}, time: {color: '#a99ed7'},
+        },
+      },
+      {
+        name: 'Circuit', command: 'npm test', prompt: 'compact', theme: 'dark',
+        marker: '◆', markerColor: '#90f9a2',
+        left: ['directory','nodejs','status'], right: ['git'],
+        styles: {
+          directory: {color: '#82e7ff'},
+          nodejs: {color: '#152c28', background: '#90f9a2', format: ' v{value} '},
+          git: {color: '#a4b4db'}, status: {color: '#ff8095', format: '×{value}'},
+        },
+      },
+      {
+        name: 'Blueprint', command: 'go test', prompt: 'compact', theme: 'light',
+        marker: '::', markerColor: '#114bac',
+        left: ['directory','go','status'], right: ['duration'],
+        styles: {
+          directory: {color: '#114bac', format: '[{value}]'}, go: {color: '#006772', format: 'go/{value}'},
+          status: {color: '#b62b36'}, duration: {color: '#526788'},
+        },
+      },
+      {
+        name: 'Iris', command: 'pytest', prompt: 'compact', theme: 'dark',
+        marker: 'λ', markerColor: '#cab2ff',
+        left: ['directory','python','status'], right: [],
+        styles: {
+          directory: {color: '#cab2ff'}, python: {color: '#ffb6da', format: '‹{text}›'},
+          status: {color: '#ff8b75', format: '[{value}]'},
+        },
+      },
+      {
+        name: 'Fieldnote', command: 'vim', prompt: 'compact', theme: 'light',
+        marker: '▸', markerColor: '#456428',
+        left: ['directory','status'], right: ['jobs','battery'],
+        styles: {
+          directory: {color: '#456428', format: '· {value}'}, status: {color: '#a42f25'},
+          jobs: {color: '#88510d', format: '&{value}'}, battery: {color: '#346053', format: '[{value}]'},
+        },
+      },
+      {
+        name: 'Beacon', command: 'uptime', prompt: 'compact', theme: 'dark', focus: 'ssh',
+        marker: '➜', markerColor: '#5de5ed',
+        left: ['ssh','root','directory','status'], right: ['os'],
+        styles: {
+          ssh: {color: '#132332', background: '#5de5ed', format: ' SSH '},
+          root: {color: '#211624', background: '#ff879c', format: ' ROOT '},
+          directory: {color: '#d4faff'}, status: {color: '#ff879c'}, os: {color: '#91abc2'},
+        },
+      },
+      {
+        name: 'Punch', command: 'git log', prompt: 'compact', theme: 'light',
+        marker: '!', markerColor: '#ae1557',
+        left: ['git','directory','status'], right: [],
+        styles: {
+          git: {color: '#ffffff', background: '#ae1557', format: ' {value} '},
+          directory: {color: '#302240'}, status: {color: '#9c220e', format: '×{value}'},
+        },
+      },
     ];
     const picker = document.querySelector('#module');
     const placement = document.querySelector('#placement');
@@ -414,7 +506,7 @@
         const style = model.styles[id] || {};
         const parts = {symbol: style.symbol ?? prefix, value, text: [prefix, value].filter(Boolean).join(' ')};
         const span = document.createElement('span');
-        span.textContent = style.format
+        span.textContent = style.format != null
           ? style.format.replace(/\{\{|\}\}|\{(symbol|value|text)\}/g, (token, key) => key ? parts[key] : token[0])
           : [parts.symbol, value].filter(Boolean).join(' ');
         if (model.prompt !== 'plain') {
@@ -446,10 +538,11 @@
       styles = {...preset.styles};
       settings.elements.prompt.value = preset.prompt;
       settings.elements.theme.value = preset.theme;
-      settings.elements.ascii.checked = false;
+      settings.elements.ascii.checked = !!preset.ascii;
       customMarker.value = preset.marker || '';
       markerColor.value = preset.markerColor || '';
-      selectModule('directory');
+      const modules = [...sides.left, ...sides.right];
+      selectModule(modules.find(id => id !== 'status') || modules[0] || 'directory');
       for (const card of gallery.children) {
         card.setAttribute('aria-pressed', String(card.dataset.name === preset.name));
       }
@@ -463,7 +556,7 @@
       card.dataset.name = preset.name;
       card.dataset.layout = preset.prompt;
       card.dataset.theme = preset.theme;
-      const layout = preset.prompt === 'compact' ? 'Inline' : 'Two lines';
+      const layout = preset.prompt === 'compact' ? 'Single line' : 'Two lines';
       card.setAttribute('aria-label', `${preset.name}, ${layout}, ${preset.theme}`);
       const screen = document.createElement('span');
       render(screen, preset);
@@ -496,7 +589,6 @@
       const side = sides[placement.value];
       document.querySelector('#earlier').disabled = !side || side.indexOf(picker.value) === 0;
       document.querySelector('#later').disabled = !side || side.indexOf(picker.value) === side.length - 1;
-      styles[picker.value] = Object.fromEntries(fields.filter(f => f.value).map(f => [f.id, f.value]));
       for (const field of fields) field.disabled = !side;
       values.prompt_modules = sides.left;
       values.prompt_right = sides.right;
@@ -514,8 +606,8 @@
         failed: failed.checked, focus: picker.value,
       });
       toml.value = Object.entries(values).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join('\n') + '\n';
-      for (const id of [...sides.left, ...sides.right]) {
-        const entries = Object.entries(styles[id] || {});
+      for (const id of Object.keys(styles)) {
+        const entries = Object.entries(styles[id]).filter(([, value]) => value != null);
         if (entries.length) toml.value += `prompt_styles.${id} = { ` +
           entries.map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ') + ' }\n';
       }
@@ -524,6 +616,9 @@
 
     settings.addEventListener('submit', event => event.preventDefault());
     settings.addEventListener('input', event => {
+      if (fields.includes(event.target)) {
+        styles[picker.value] = {...styles[picker.value], [event.target.id]: event.target.value || null};
+      }
       if (event.target !== picker && event.target !== failed && event.target.id !== 'timeout'
           && !['suggestions','completions','highlighting'].includes(event.target.name)) edited = true;
       update();
@@ -543,7 +638,59 @@
     }
     document.querySelector('#copy').onclick = copy;
     document.querySelector('#copy-bottom').onclick = copy;
-    applyPreset(presets[0]);
+
+    const session = JSON.parse(document.querySelector('#session')?.textContent ?? 'null');
+    const saveButtons = document.querySelectorAll('.save');
+    async function save() {
+      clearTimeout(toast);
+      copyStatus.textContent = 'Saving…';
+      for (const button of saveButtons) button.disabled = true;
+      try {
+        const response = await fetch(location.pathname, {
+          method: 'POST', body: toml.value, headers: {'X-Rzsh-Revision': String(session.revision)},
+        });
+        const result = await response.text();
+        if (!response.ok) {
+          copyStatus.textContent = `Could not save: ${result || 'Reopen rzsh configure and try again.'}`;
+          return;
+        }
+        session.revision = Number(result);
+        copyStatus.textContent = `Saved ${session.path}. Run rzsh-config reload in your shell.`;
+        toast = setTimeout(() => { copyStatus.textContent = ''; }, 8000);
+      } catch {
+        copyStatus.textContent = 'Lost connection. Reopen rzsh configure to check your settings.';
+      } finally {
+        for (const button of saveButtons) button.disabled = false;
+      }
+    }
+    if (session?.settings) {
+      const current = session.settings;
+      for (const name of ['suggestions', 'highlighting', 'completions']) {
+        settings.elements[name].checked = current[name];
+      }
+      const timeout = document.querySelector('#timeout');
+      const ms = String(current.prompt_timeout_ms);
+      if (![...timeout.options].some(option => option.value === ms)) timeout.add(new Option(`${ms} ms`, ms));
+      timeout.value = ms;
+      applyPreset({
+        name: 'Current config', command: 'git status', left: current.prompt_modules, right: current.prompt_right,
+        prompt: current.prompt, theme: current.theme, ascii: current.ascii, styles: current.prompt_styles,
+        marker: current.prompt_marker, markerColor: current.prompt_marker_color,
+      });
+      document.querySelector('#toml-help').textContent =
+        `Save updates these settings in ${session.path} and keeps unrelated settings. Then run rzsh-config reload.`;
+      for (const button of document.querySelectorAll('#copy, #copy-bottom')) button.classList.remove('primary');
+      for (const button of saveButtons) {
+        button.hidden = false;
+        button.onclick = save;
+      }
+    } else {
+      if (session?.error) {
+        document.querySelector('#load-error').textContent =
+          `${session.error} Showing defaults. Fix the file and refresh this page to enable saving.`;
+      }
+      applyPreset(presets[0]);
+    }
   </script>
 </body>
 </html>

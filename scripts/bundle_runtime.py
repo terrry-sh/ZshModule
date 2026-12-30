@@ -127,7 +127,7 @@ HELP = """rzsh local development bundle (not an installed or published release)
   rzsh --stock [args]           Bundled Zsh with stock ZLE and -f
   rzsh doctor [--json]          Verify complete bundle and runtime compatibility
   rzsh init                     Explicitly create example config; never overwrite
-  rzsh configure [--print-path] Open the offline settings form or print its path
+  rzsh configure [--print-path] Edit settings locally or print the offline page path
   rzsh completions inspect [--cursor BYTE] [--] LINE  Inspect completion candidates as JSON
   rzsh [Zsh arguments]          Noninteractive/other Zsh modes
 Requires arm64 macOS and Python >=3.9 on PATH; see manifest.json for minimum OS.
@@ -170,7 +170,7 @@ def main():
             if args[1:]:
                 print(page)
                 return 0
-            return subprocess.run(['/usr/bin/open', str(page)], env=env).returncode
+            os.execve(str(root / 'libexec/zsh'), ['rzsh', 'configure'], env)
         if command == 'init':
             destination = Path(env['RZSH_CONFIG_DIR']) / 'config.toml'
             destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
